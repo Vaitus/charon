@@ -71,6 +71,8 @@ pub struct GameOptions {
 #[derive(Resource, Serialize, Deserialize, Reflect)]
 pub struct Keybinds {
     pub interact: Vec<Bind>,
+    #[serde(default = "default_erase")]
+    pub erase: Vec<Bind>,
     pub pause: Vec<Bind>,
 }
 
@@ -83,6 +85,10 @@ impl Keybinds {
     }
 }
 
+fn default_erase() -> Vec<Bind> {
+    vec![Bind::Mouse(MouseButton::Right)]
+}
+
 impl Default for Keybinds {
     fn default() -> Self {
         Self {
@@ -91,6 +97,7 @@ impl Default for Keybinds {
                 Bind::Mouse(MouseButton::Left),
                 Bind::Gamepad(GamepadButtonType::East),
             ],
+            erase: default_erase(),
             pause: vec![
                 Bind::Key(KeyCode::Escape),
                 Bind::Gamepad(GamepadButtonType::Start),

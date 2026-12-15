@@ -5,6 +5,7 @@ use crate::{
     config::{GameOptions, GameScore, Keybinds, Persistent, FONT_MULTIPLIERS, FONT_SIZES},
     input::Bind,
     load::GameAssets,
+    tilemap::NeedsReset,
     ui::*,
     GameState,
 };
@@ -73,9 +74,6 @@ struct KeyBeingRebound(String);
 // ··········
 
 #[derive(Component)]
-struct MenuText;
-
-#[derive(Component)]
 pub enum MenuButton {
     Play,
     GoMain,
@@ -92,6 +90,7 @@ pub enum MenuButton {
 // ·······
 
 fn init_menu(
+    needs_reset: Option<Res<NeedsReset>>,
     mut cmd: Commands,
     style: Res<UIStyle>,
     assets: Res<GameAssets>,
@@ -101,7 +100,14 @@ fn init_menu(
     // Main menu layout
     if let Ok(node) = node.get_single_mut() {
         cmd.insert_resource(MenuStarting);
-        layout_main(cmd, node, &style, score.best_score, &assets.start_screen);
+        layout_main(
+            cmd,
+            node,
+            &style,
+            score.best_score,
+            &assets.start_screen,
+            needs_reset.is_none(),
+        );
     }
 }
 
@@ -207,6 +213,7 @@ fn clean_menu(
     rebind_key: Option<Res<KeyBeingRebound>>,
     menu_starting: Option<Res<MenuStarting>>,
     score: Res<Persistent<GameScore>>,
+    needs_reset: Option<Res<NeedsReset>>,
 ) {
     if menu_starting.is_some() {
         return;
@@ -217,9 +224,14 @@ fn clean_menu(
             entity.despawn_descendants();
 
             match state.get() {
-                MenuState::Main => {
-                    layout_main(cmd, node, &style, score.best_score, &assets.start_screen)
-                }
+                MenuState::Main => layout_main(
+                    cmd,
+                    node,
+                    &style,
+                    score.best_score,
+                    &assets.start_screen,
+                    needs_reset.is_none(),
+                ),
                 MenuState::Settings => layout_options(cmd, node, &style),
                 MenuState::Keybinds => layout_keybinds(cmd, node, &style, &keybinds),
                 MenuState::Rebinding => {
@@ -327,6 +339,7 @@ fn layout_main(
     style: &UIStyle,
     best_score: u32,
     background: &Handle<Image>,
+    paused: bool,
 ) {
     if let Some(mut node) = cmd.get_entity(node) {
         node.with_children(|parent| {
@@ -374,7 +387,12 @@ fn layout_main(
                     UI_LAYER,
                 ))
                 .with_children(|parent| {
-                    UIButton::new(style, "Play", Some(MenuButton::Play)).add(parent);
+                    UIButton::new(
+                        style,
+                        if paused { "Resume" } else { "Play" },
+                        Some(MenuButton::Play),
+                    )
+                    .add(parent);
                     UIButton::new(style, "Settings", Some(MenuButton::GoSettings)).add(parent);
                 });
         });

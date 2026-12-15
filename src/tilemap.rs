@@ -1,10 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
-use std::{
-    cmp::Ordering,
-    collections::{BinaryHeap, HashMap},
-};
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_ecs_tilemap::{helpers::square_grid::neighbors::SquareDirection, prelude::*};
@@ -12,11 +9,15 @@ use bevy_persistent::Persistent;
 
 use crate::{
     config::Keybinds,
-    input::{Bind, MousePosition},
+    game::GameCam,
+    input::Bind,
     load::TilemapAssets,
-    spirits::INITIAL_SPAWN_TIME,
+    spirits::{INITIAL_SPAWN_TIME, MAX_SPIRITS_IN_TILE},
     GameState,
 };
+
+mod editor;
+pub(crate) use editor::{edit_river, RiverEditor};
 
 pub const MAP_SIZE: TilemapSize = TilemapSize { x: 24, y: 19 };
 const TILE_SIZE: TilemapTileSize = TilemapTileSize { x: 128., y: 128. };
@@ -32,6 +33,7 @@ pub struct TilePlugin;
 impl Plugin for TilePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(NeedsReset)
+            .init_resource::<RiverEditor>()
             .add_plugins(TilemapPlugin)
             .add_systems(
                 OnEnter(GameState::Play),
@@ -39,15 +41,22 @@ impl Plugin for TilePlugin {
             )
             .add_systems(
                 Update,
-                (select_tile, click_tile).run_if(in_state(GameState::Play)),
+                (select_tile, edit_river)
+                    .chain()
+                    .run_if(in_state(GameState::Play)),
             )
             .add_systems(
                 PostUpdate,
                 (
+                    autotile.run_if(resource_exists_and_changed::<TilesAvailable>()),
                     highlight_tile,
-                    (autotile, pathfinding).run_if(resource_exists_and_changed::<TilesAvailable>()),
                 )
+                    .chain()
                     .run_if(in_state(GameState::Play)),
+            )
+            .add_systems(
+                OnExit(GameState::Play),
+                |mut editor: ResMut<RiverEditor>| editor.finish(),
             )
             .add_systems(OnEnter(GameState::End), reset_tilemap);
     }
@@ -72,9 +81,6 @@ pub struct NeedsReset;
 // ··········
 // Components
 // ··········
-
-#[derive(Component)]
-pub struct SelectedTile;
 
 #[derive(Component)]
 pub struct StartTile {
@@ -110,7 +116,7 @@ pub enum PathShape {
 
 #[derive(Component, Clone)]
 pub struct PathTile {
-    pub distance: HashMap<TilePos, f32>,
+    pub cost: u32,
     pub count: u32,
     pub shape: PathShape,
     pub rot: u32,
@@ -119,7 +125,7 @@ pub struct PathTile {
 impl Default for PathTile {
     fn default() -> Self {
         Self {
-            distance: HashMap::new(),
+            cost: u32::MAX,
             count: 0,
             shape: PathShape::End,
             rot: 0,
@@ -182,6 +188,7 @@ fn init_tilemap(mut cmd: Commands, tile_assets: Res<TilemapAssets>) {
         ));
     }
 
+    cmd.insert_resource(RiverEditor::default());
     cmd.insert_resource(TilesAvailable(INITIAL_TILES));
     cmd.insert_resource(SelectedPos(None));
     cmd.insert_resource(LevelSize(TilemapSize { x: 8, y: 3 }));
@@ -201,96 +208,37 @@ fn reset_tilemap(
 }
 
 fn select_tile(
-    mut cmd: Commands,
-    mouse: Res<MousePosition>,
-    mut sel_pos: ResMut<SelectedPos>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    camera: Query<(&GlobalTransform, &Camera), With<GameCam>>,
+    mut selected: ResMut<SelectedPos>,
     level_size: Res<LevelSize>,
     tilemap: Query<(
         &TilemapLayer,
         &TilemapSize,
         &TilemapGridSize,
         &TilemapType,
-        &TileStorage,
         &Transform,
     )>,
-    selected: Query<Entity, With<SelectedTile>>,
 ) {
-    for entity in selected.iter() {
-        cmd.entity(entity).remove::<SelectedTile>();
-    }
-
-    for (layer, map_size, grid_size, map_type, tile_storage, trans) in tilemap.iter() {
-        match layer {
-            TilemapLayer::RiverStix => {}
-            _ => continue,
-        }
-
-        if let Some(tile_pos) = pos_to_tile(&mouse.0, map_size, grid_size, map_type, trans) {
-            if !tile_in_level(&tile_pos, &level_size) {
-                sel_pos.0 = None;
-                return;
-            }
-            if let Some(tile_entity) = tile_storage.get(&tile_pos) {
-                if let Some(mut entity) = cmd.get_entity(tile_entity) {
-                    entity.insert(SelectedTile);
-                }
-                sel_pos.0 = Some(tile_pos);
-            }
+    selected.0 = None;
+    let Ok((camera_transform, camera)) = camera.get_single() else {
+        return;
+    };
+    let Some(mouse) = window
+        .get_single()
+        .ok()
+        .filter(|window| window.focused)
+        .and_then(Window::cursor_position)
+        .and_then(|pos| camera.viewport_to_world_2d(camera_transform, pos))
+    else {
+        return;
+    };
+    for (layer, size, grid, kind, transform) in &tilemap {
+        if matches!(layer, TilemapLayer::RiverStix) {
+            selected.0 = pos_to_tile(&mouse, size, grid, kind, transform)
+                .filter(|pos| tile_in_level(pos, &level_size));
         }
     }
-}
-
-fn click_tile(
-    mut cmd: Commands,
-    mut selected: Query<(Entity, &mut TileVisible), With<SelectedTile>>,
-    tiles: Query<(Option<&PathTile>, Option<&StartTile>, Option<&EndTile>)>,
-    input: Res<Input<Bind>>,
-    keybinds: Res<Persistent<Keybinds>>,
-    mut available: ResMut<TilesAvailable>,
-    mut prev: Local<Option<bool>>,
-) {
-    let select = keybinds.interact.iter().any(|bind| {
-        if prev.is_none() {
-            input.just_pressed(*bind)
-        } else {
-            input.pressed(*bind)
-        }
-    });
-
-    if select {
-        if let Ok((entity, mut visible)) = selected.get_single_mut() {
-            if let Ok((path, start, end)) = tiles.get(entity) {
-                if prev.is_none() {
-                    *prev = Some(path.is_some());
-                }
-                let is_path = prev.as_mut().unwrap();
-
-                if path.is_some() != *is_path {
-                    return;
-                }
-
-                if start.is_none() && end.is_none() {
-                    // Erase path
-                    if path.is_some() {
-                        cmd.entity(entity).remove::<PathTile>();
-                        visible.0 = false;
-                        available.0 += 1;
-                        return;
-                    }
-
-                    // Add paths
-                    if available.0 == 0 {
-                        return;
-                    }
-                    cmd.entity(entity).insert(PathTile::default());
-                    visible.0 = true;
-                    available.0 -= 1;
-                }
-            }
-            return;
-        }
-    }
-    *prev = None;
 }
 
 fn highlight_tile(
@@ -301,21 +249,30 @@ fn highlight_tile(
         &TilePos,
         Option<&PathTile>,
         Option<&StartTile>,
+        Has<EndTile>,
         Option<&ForegroundTile>,
     )>,
     level_size: Res<LevelSize>,
     sel_pos: Res<SelectedPos>,
-    end_tiles: Query<(&TilePos, With<EndTile>)>,
+    editor: Res<RiverEditor>,
+    available: Res<TilesAvailable>,
+    end_tiles: Query<(&TilePos, &PathTile), With<EndTile>>,
 ) {
-    let mut ends = Vec::new();
-    for (pos, _) in end_tiles.iter() {
-        ends.push(*pos);
-    }
+    let full_exits: Vec<_> = end_tiles
+        .iter()
+        .filter(|(_, path)| path.count >= MAX_SPIRITS_IN_TILE)
+        .map(|(pos, _)| *pos)
+        .collect();
 
-    for (mut tex, mut color, mut flip, pos, path, start, foreground) in tiles.iter_mut() {
+    for (mut tex, mut color, mut flip, pos, path, start, end, foreground) in tiles.iter_mut() {
         if let Some(sel_pos) = sel_pos.0 {
             if sel_pos == *pos && path.is_none() && foreground.is_none() {
                 *tex = TileTextureIndex(1);
+                *color = if editor.erasing() || available.0 == 0 {
+                    TileColor(Color::rgb(1., 0.48, 0.62))
+                } else {
+                    TileColor::default()
+                };
                 continue;
             }
         }
@@ -339,109 +296,31 @@ fn highlight_tile(
                 }
                 ForegroundTile::End => {
                     *tex = TileTextureIndex(11);
+                    if full_exits.contains(pos) {
+                        *color = TileColor(Color::rgb(1.0, 0.4, 0.6));
+                    }
                 }
             }
             continue;
         }
 
-        if path.is_some() {
-            *tex = match path.unwrap().shape {
-                PathShape::None => TileTextureIndex(0),
+        if let Some(path) = path {
+            *tex = match path.shape {
+                PathShape::None if end => TileTextureIndex(0),
+                // An isolated river still costs a tile. Make it visible until connected.
+                PathShape::None => {
+                    *color = TileColor(Color::rgb(0.35, 1., 0.65));
+                    TileTextureIndex(1)
+                }
                 PathShape::End => TileTextureIndex(4),
                 PathShape::Straight => TileTextureIndex(2),
                 PathShape::Turn => TileTextureIndex(6),
                 PathShape::Junction => TileTextureIndex(8),
                 PathShape::Crossing => TileTextureIndex(9),
             };
-            *flip = flip_from_rotation(path.unwrap().rot);
+            *flip = flip_from_rotation(path.rot);
         } else {
             *tex = TileTextureIndex(0);
-        }
-    }
-}
-
-fn pathfinding(
-    tilemap: Query<(&TilemapLayer, &TilemapSize, &TileStorage)>,
-    mut start: Query<(&TilePos, &mut StartTile)>,
-    end: Query<&TilePos, With<EndTile>>,
-    mut paths: Query<(&TilePos, &mut PathTile)>,
-) {
-    // Clear all paths
-    for (_, mut path) in paths.iter_mut() {
-        path.distance.clear();
-    }
-
-    for (layer, size, storage) in tilemap.iter() {
-        match layer {
-            TilemapLayer::RiverStix => {}
-            _ => continue,
-        }
-
-        for end_pos in end.iter() {
-            let mut open = BinaryHeap::new();
-            let mut distances = HashMap::new();
-
-            // Add the end position to the queue
-            distances.insert(*end_pos, 0.);
-            open.push(PathfindingNode {
-                pos: *end_pos,
-                distance: 0.,
-            });
-            if let Some(entity) = storage.get(end_pos) {
-                if let Ok((_, mut path)) = paths.get_mut(entity) {
-                    path.distance.insert(*end_pos, 0.);
-                }
-            }
-
-            // Start iterating through the queue
-            while let Some(PathfindingNode { pos, distance }) = open.pop() {
-                // If the path is a start, cut this branch
-                if let Some(entity) = storage.get(&pos) {
-                    if start.get_mut(entity).is_ok() {
-                        continue;
-                    }
-                }
-
-                // Get the neighbouring tiles
-                let neighbours = get_neighbours(&pos, size);
-
-                for neighbour in neighbours {
-                    if let Some(entity) = storage.get(&neighbour) {
-                        if let Ok((_, mut path)) = paths.get_mut(entity) {
-                            // Djikstra's algorithm to find the shortest path from each tile
-                            let dist = distance + 1.;
-                            if dist < *distances.get(&neighbour).unwrap_or(&std::f32::INFINITY) {
-                                distances.insert(neighbour, dist);
-                                open.push(PathfindingNode {
-                                    pos: neighbour,
-                                    distance: dist,
-                                });
-                                path.distance.insert(*end_pos, dist);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Set the end distance to 0
-            if let Some(entity) = storage.get(end_pos) {
-                if let Ok((_, mut path)) = paths.get_mut(entity) {
-                    path.distance.insert(*end_pos, 0.);
-                }
-            }
-
-            // Check if there is a path from the end to the start
-            for (start_pos, mut start_tile) in start.iter_mut() {
-                if distances.contains_key(start_pos) {
-                    start_tile.completed_once = true;
-                    // Set begin distance to MAX
-                    if let Some(entity) = storage.get(start_pos) {
-                        if let Ok((_, mut path)) = paths.get_mut(entity) {
-                            path.distance.insert(*start_pos, std::f32::INFINITY);
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -459,12 +338,8 @@ fn autotile(
         let mut path_shapes = HashMap::new();
 
         for (pos, _) in paths.iter() {
-            let neighbours = get_neighbours(pos, size);
-
-            // Get the neighbouring tiles
-            let neighbours = neighbours
-                .iter()
-                .filter_map(|pos| storage.get(pos))
+            let neighbours = get_neighbours(pos, size)
+                .filter_map(|pos| storage.get(&pos))
                 .filter_map(|entity| {
                     if let Ok((pos, _)) = paths.get(entity) {
                         Some(pos)
@@ -562,42 +437,12 @@ const DIRECTIONS: [SquareDirection; 4] = [
     SquareDirection::South,
 ];
 
-pub fn get_neighbours(pos: &TilePos, size: &TilemapSize) -> Vec<TilePos> {
-    let mut neighbours = Vec::new();
-
-    for direction in DIRECTIONS.iter() {
-        if let Some(pos) = pos.diamond_offset(direction, size) {
-            neighbours.push(pos);
-        }
-    }
-
-    neighbours
+pub fn get_neighbours(pos: &TilePos, size: &TilemapSize) -> impl Iterator<Item = TilePos> {
+    let (pos, size) = (*pos, *size);
+    DIRECTIONS
+        .iter()
+        .filter_map(move |direction| pos.diamond_offset(direction, &size))
 }
-
-struct PathfindingNode {
-    pos: TilePos,
-    distance: f32,
-}
-
-impl Ord for PathfindingNode {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other.distance.partial_cmp(&self.distance).unwrap()
-    }
-}
-
-impl PartialOrd for PathfindingNode {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl PartialEq for PathfindingNode {
-    fn eq(&self, other: &Self) -> bool {
-        self.distance == other.distance
-    }
-}
-
-impl Eq for PathfindingNode {}
 
 pub fn pos_to_tile(
     pos: &Vec2,
@@ -691,4 +536,94 @@ pub fn fill_tilemap(
             }
         }
     });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::{
+        config::{GameScore, StorageFormat},
+        game::{CharonPlugin, TutorialText},
+        load::StartAssets,
+    };
+
+    fn enter(app: &mut App, state: GameState) {
+        app.world.resource_mut::<NextState<GameState>>().set(state);
+        app.update();
+        app.update();
+    }
+
+    #[track_caller]
+    fn assert_fresh_board(world: &mut World) {
+        assert_eq!(world.query::<&StartTile>().iter(world).count(), 1);
+        assert_eq!(world.query::<&EndTile>().iter(world).count(), 1);
+        assert_eq!(world.query::<&ForegroundTile>().iter(world).count(), 2);
+        assert_eq!(world.query::<&TutorialText>().iter(world).count(), 2);
+        assert_eq!(world.query::<&PathTile>().iter(world).count(), 2);
+        assert_eq!(world.resource::<TilesAvailable>().0, 15);
+        let size = world.resource::<LevelSize>().0;
+        assert_eq!((size.x, size.y), (10, 5));
+        assert_eq!(world.resource::<Persistent<GameScore>>().score, 0);
+    }
+
+    #[test]
+    fn replay_initializes_the_board_and_resume_preserves_it() {
+        let path =
+            std::env::temp_dir().join(format!("charon-score-{}.toml", rand::random::<u64>()));
+        let score = Persistent::<GameScore>::builder()
+            .name("score")
+            .path(&path)
+            .format(StorageFormat::Toml)
+            .default(GameScore::default())
+            .build()
+            .unwrap();
+        let mut app = App::new();
+        app.add_state::<GameState>()
+            .add_event::<bevy::window::WindowResized>()
+            .insert_resource(score)
+            .insert_resource(StartAssets {
+                bevy_icon: default(),
+                font: default(),
+            })
+            .insert_resource(TilemapAssets { stix: default() })
+            .insert_resource(NeedsReset)
+            .add_systems(
+                OnEnter(GameState::Play),
+                init_tilemap.run_if(resource_added::<NeedsReset>()),
+            )
+            .add_systems(OnEnter(GameState::End), reset_tilemap)
+            .add_plugins(CharonPlugin);
+
+        enter(&mut app, GameState::Menu);
+        enter(&mut app, GameState::Play);
+        assert_fresh_board(&mut app.world);
+        let start = app
+            .world
+            .query_filtered::<Entity, With<StartTile>>()
+            .single(&app.world);
+        app.world.resource_mut::<Persistent<GameScore>>().score = 4;
+        app.world.resource_mut::<TilesAvailable>().0 = 3;
+        app.update();
+        enter(&mut app, GameState::Menu);
+        enter(&mut app, GameState::Play);
+        assert!(app.world.get::<StartTile>(start).is_some());
+        assert_eq!(app.world.resource::<Persistent<GameScore>>().score, 4);
+        assert_eq!(app.world.resource::<TilesAvailable>().0, 3);
+
+        // Replay after both a scored run and a zero-score run.
+        for _ in 0..2 {
+            enter(&mut app, GameState::End);
+            enter(&mut app, GameState::Menu);
+            enter(&mut app, GameState::Play);
+            assert_fresh_board(&mut app.world);
+            assert_eq!(app.world.resource::<Persistent<GameScore>>().best_score, 4);
+        }
+        // The next score milestone still adds exactly one entrance on a replay.
+        app.world.resource_mut::<Persistent<GameScore>>().score = 5;
+        app.update();
+        app.update();
+        assert_eq!(app.world.query::<&StartTile>().iter(&app.world).count(), 2);
+        assert_eq!(app.world.resource::<TilesAvailable>().0, 17);
+        std::fs::remove_file(path).unwrap();
+    }
 }

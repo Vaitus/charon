@@ -9,10 +9,9 @@ use crate::{
     config::GameScore,
     load::StartAssets,
     tilemap::{
-        play_to_real_size, tile_to_pos, EndTile, ForegroundTile, LevelSize, PathTile, StartTile,
-        TilemapLayer, TilesAvailable, MAP_SIZE,
+        play_to_real_size, tile_to_pos, EndTile, ForegroundTile, LevelSize, PathTile, RiverEditor,
+        StartTile, TilemapLayer, TilesAvailable, MAP_SIZE,
     },
-    ui::*,
     GameState, INITIAL_RESOLUTION,
 };
 
@@ -33,11 +32,8 @@ impl Plugin for CharonPlugin {
             .add_systems(
                 Update,
                 (
-                    zoom_camera,
-                    spawn_start_end.run_if(
-                        resource_exists::<TilesAvailable>()
-                            .and_then(resource_exists_and_changed::<Persistent<GameScore>>()),
-                    ),
+                    zoom_camera.after(crate::tilemap::edit_river),
+                    spawn_start_end,
                 )
                     .run_if(in_state(GameState::Play)),
             )
@@ -68,18 +64,11 @@ pub struct GameCam {
 #[derive(Component)]
 pub struct TutorialText;
 
-#[derive(Component)]
-pub struct InitialText;
-
 // ·······
 // Systems
 // ·······
 
-fn init_game(
-    mut cmd: Commands,
-    mut score: ResMut<Persistent<GameScore>>,
-    mut cam: Query<&mut Camera, With<GameCam>>,
-) {
+fn init_game(mut cmd: Commands, mut cam: Query<&mut Camera, With<GameCam>>) {
     if cam.iter().count() == 0 {
         cmd.spawn((
             Camera2dBundle::default(),
@@ -91,8 +80,6 @@ fn init_game(
     for mut cam in cam.iter_mut() {
         cam.is_active = true;
     }
-
-    score.score = 0;
 }
 
 fn pause_game(mut cam: Query<&mut Camera, With<GameCam>>) {
@@ -105,7 +92,12 @@ fn reset_score(
     mut score: ResMut<Persistent<GameScore>>,
     mut count: ResMut<SpawnedCount>,
     mut cam: Query<&mut GameCam>,
+    mut cmd: Commands,
+    hints: Query<Entity, With<TutorialText>>,
 ) {
+    for hint in &hints {
+        cmd.entity(hint).despawn_recursive();
+    }
     score
         .update(|score| {
             score.last_score = score.score;
@@ -140,10 +132,14 @@ fn spawn_start_end(
     mut visible: Query<&mut TileVisible>,
     mut cam: Query<&mut GameCam>,
     tutorial: Query<Entity, With<TutorialText>>,
-    story_text: Query<Entity, With<InitialText>>,
-    style: Res<UIStyle>,
 ) {
-    // If score is bigger than 1, remove tutorial text
+    // A replay starts at zero, and the score may have reset many menu frames ago.
+    // Always place the first pair on a fresh board. Only check later milestones
+    // when the score has changed since this system last ran in Play.
+    if count.start != 0 && !score.is_changed() {
+        return;
+    }
+
     if score.score >= 1 {
         for entity in tutorial.iter() {
             cmd.entity(entity).despawn_recursive();
@@ -213,39 +209,6 @@ fn spawn_start_end(
         };
 
         if let Some(pos) = spawn_pos {
-            // Add the story text (between 10 and 30 entities)
-            if count.start == 2 {
-                cmd.spawn((
-                    NodeBundle {
-                        style: Style {
-                            position_type: PositionType::Absolute,
-                            width: Val::Percent(100.),
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            top: Val::Percent(if pos.y - offset.y < size.y / 2 {
-                                28.
-                            } else {
-                                72.
-                            }),
-                            ..default()
-                        },
-                        ..default()
-                    },
-                    InitialText,
-                ))
-                .with_children(|node| {
-                    UIText::simple(&style, "Guide home as many entities as you can")
-                        .with_title()
-                        .add(node);
-                });
-            }
-
-            if count.start == 3 {
-                for story_text in story_text.iter() {
-                    cmd.entity(story_text).despawn_recursive();
-                }
-            }
-
             for (layer, grid_size, map_type, storage, trans) in tilemap.iter() {
                 match layer {
                     // Insert the logical tile in the river
@@ -326,6 +289,7 @@ fn spawn_start_end(
 }
 
 fn zoom_camera(
+    editor: Res<RiverEditor>,
     mut cam: Query<(&mut OrthographicProjection, &GameCam)>,
     mut win: Query<&mut Window>,
     mut on_resize: EventReader<WindowResized>,
@@ -342,6 +306,10 @@ fn zoom_camera(
         }
     }
 
+    // Keep the grid under the cursor still until the player finishes a stroke.
+    if editor.active() {
+        return;
+    }
     if let Ok((mut proj, cam)) = cam.get_single_mut() {
         proj.scale = lerp(proj.scale, *base_scale + cam.target_zoom, 0.01);
     }

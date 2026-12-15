@@ -78,7 +78,7 @@ pub struct SpiritAssets {
 
     #[asset(texture_atlas(tile_size_x = 128., tile_size_y = 128., columns = 4, rows = 1))]
     #[asset(path = "sprites/spirits_phlege.png")]
-    pub phlege: Handle<TextureAtlas>,
+    _phlege: Handle<TextureAtlas>,
 }
 
 #[derive(AssetCollection, Resource)]

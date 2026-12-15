@@ -7,9 +7,9 @@ use bevy::{
 use bevy_persistent::Persistent;
 use serde::{Deserialize, Serialize};
 
-use crate::{config::Keybinds, game::GameCam};
+use crate::config::Keybinds;
 
-// TODO: Mouse movement and gamepad axis
+// TODO: Gamepad axis
 
 // ······
 // Plugin
@@ -20,14 +20,12 @@ pub struct InputPlugin;
 impl Plugin for InputPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Input::<Bind>::default())
-            .insert_resource(MousePosition::default())
             .add_systems(
                 PreUpdate,
                 (
                     handle_input_keyboard,
                     handle_input_mouse,
                     handle_input_gamepad,
-                    handle_mouse_moved,
                 ),
             )
             .add_systems(PostUpdate, clear_input);
@@ -54,9 +52,6 @@ impl ToString for Bind {
         }
     }
 }
-
-#[derive(Resource, Default)]
-pub struct MousePosition(pub Vec2);
 
 // ·······
 // Systems
@@ -118,20 +113,14 @@ fn handle_input_gamepad(
     }
 }
 
-fn clear_input(mut input: ResMut<Input<Bind>>) {
-    input.clear();
-}
-
-fn handle_mouse_moved(
-    camera: Query<(&GlobalTransform, &Camera), With<GameCam>>,
-    mut events: EventReader<CursorMoved>,
-    mut mouse: ResMut<MousePosition>,
+fn clear_input(
+    mut input: ResMut<Input<Bind>>,
+    mut focus: EventReader<bevy::window::WindowFocused>,
 ) {
-    for event in events.read() {
-        for (trans, cam) in camera.iter() {
-            if let Some(pos) = cam.viewport_to_world_2d(trans, event.position) {
-                *mouse = MousePosition(pos);
-            }
-        }
+    if focus.read().any(|event| !event.focused) {
+        // The release event may go to another window.
+        input.reset_all();
+    } else {
+        input.clear();
     }
 }

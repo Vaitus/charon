@@ -3,7 +3,14 @@
 use bevy::prelude::*;
 use bevy_persistent::Persistent;
 
-use crate::{config::GameScore, load::GameAssets, tilemap::TilesAvailable, ui::*, GameState};
+use crate::{
+    config::{GameScore, Keybinds},
+    input::Bind,
+    load::GameAssets,
+    tilemap::TilesAvailable,
+    ui::*,
+    GameState,
+};
 
 // ······
 // Plugin
@@ -34,6 +41,9 @@ struct ScoreText;
 #[derive(Component)]
 struct TilesText;
 
+#[derive(Component)]
+struct ControlHint;
+
 // ·······
 // Systems
 // ·······
@@ -41,6 +51,7 @@ struct TilesText;
 fn init_hud(
     mut cmd: Commands,
     game_assets: Res<GameAssets>,
+    keys: Res<Persistent<Keybinds>>,
     style: Res<UIStyle>,
     mut node: Query<Entity, With<UiNode>>,
 ) {
@@ -48,6 +59,29 @@ fn init_hud(
     if let Ok(node) = node.get_single_mut() {
         if let Some(mut node) = cmd.get_entity(node) {
             node.with_children(|parent| {
+                let right = Bind::Mouse(MouseButton::Right);
+                let erase = if keys.erase.contains(&right) && !keys.interact.contains(&right) && !keys.pause.contains(&right) {
+                    "Right-drag to erase"
+                } else {
+                    "See Settings for erase controls"
+                };
+                let undo = if cfg!(target_os = "macos") { "Cmd+Z" } else { "Ctrl+Z" };
+                let mut hint = style.text.clone();
+                hint.font_size *= 0.8;
+                parent.spawn((
+                    TextBundle::from_section(
+                        format!("Drag to draw or branch     ·     Drag back to trim     ·     {erase}     ·     {undo} to undo"),
+                        hint,
+                    ).with_text_alignment(TextAlignment::Center)
+                     .with_style(Style {
+                         position_type: PositionType::Absolute,
+                         bottom: Val::Px(14.),
+                         max_width: Val::Percent(96.),
+                         ..default()
+                     }),
+                    ControlHint,
+                    UI_LAYER,
+                ));
                 parent
                     .spawn(NodeBundle {
                         style: Style {
@@ -122,9 +156,17 @@ fn update_hud(
     score: Res<Persistent<GameScore>>,
     tiles: Res<TilesAvailable>,
     style: Res<UIStyle>,
+    mut hints: Query<&mut Visibility, With<ControlHint>>,
     mut score_text: Query<&mut Text, (With<ScoreText>, Without<TilesText>)>,
     mut tiles_text: Query<&mut Text, (With<TilesText>, Without<ScoreText>)>,
 ) {
+    for mut visible in &mut hints {
+        *visible = if score.score < 25 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
     for mut text in score_text.iter_mut() {
         text.sections[0].value = format!("{}", score.score);
     }
@@ -143,7 +185,10 @@ fn update_hud(
     }
 }
 
-fn exit_hud(mut cmd: Commands, text: Query<Entity, Or<(With<ScoreText>, With<TilesText>)>>) {
+fn exit_hud(
+    mut cmd: Commands,
+    text: Query<Entity, Or<(With<ScoreText>, With<TilesText>, With<ControlHint>)>>,
+) {
     for text in text.iter() {
         cmd.entity(text).despawn_recursive();
     }

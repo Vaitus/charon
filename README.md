@@ -1,4 +1,4 @@
-# entities' respose 🚣
+# entities' repose 🚣
 
 ![start-export](https://github.com/eerii/charon/assets/22449369/eb9023e2-9c4f-4b20-ae4c-f8129d1a5b5e)
 
@@ -9,19 +9,27 @@
   <img src="https://github.com/eerii/charon/assets/22449369/711ff13c-2056-481e-953f-db34f6695474" width="49%" />
 </p>
 
-**controls:**
+## Local edition
 
-- left mouse / e to build a river on an empty space
+This checkout builds on [eri's Bevy Jam #4 game](https://eerii.itch.io/charon). The link opens the original jam version. Run this checkout to play with the changes below.
 
-- left mouse / e to delete already placed rivers
+- Hold the left mouse button or **E** and drag to draw. Start on an existing river to extend it or add a branch.
+- Drag back along the same stroke to trim it. This refunds only tiles you just placed.
+- Click a river tile to remove it, or drag with the right mouse button to erase several. Entrances and wells are protected.
+- Press **Ctrl+Z** (**Cmd+Z** on macOS) to undo a stroke. The last 32 edits are available. Ghosts, timers and scores keep moving.
+- A well turns pink when its queue is full. Ghosts can use a longer open route and will reconsider their path as you edit the river. Entrances cannot carry traffic from another entrance.
+- Press **Esc** to pause. Choose **Resume** to keep your board and score. Controls can be remapped in Settings.
 
-- esc to go back to the menu
+### Run locally
 
-*(they are remappable on the settings menu)*
+From the repository directory, use stable Rust and Cargo. On Linux the build also needs a C toolchain, pkg-config, ALSA and udev development files, and X11 support.
 
-**known issues:** 
+```sh
+cargo run --release --locked
+cargo test --locked
+```
 
-none (for now)
+The game stores settings and high scores in `.data` under the working directory. The original nightly linker settings are optional via `cargo +nightly run-fast` and require the platform tools listed in [.cargo/fast-build.toml](.cargo/fast-build.toml).
 
 ---
 

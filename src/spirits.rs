@@ -1,6 +1,6 @@
 #![allow(clippy::type_complexity)]
 
-use std::time::Duration;
+use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
 
 use bevy::prelude::*;
 use bevy_ecs_tilemap::prelude::*;
@@ -18,12 +18,10 @@ use crate::{
 
 const SPIRIT_SPEED: f32 = 200.;
 const SPIRIT_SIZE: f32 = 50.;
-const MAX_SPIRITS_IN_TILE: u32 = 3;
+pub const MAX_SPIRITS_IN_TILE: u32 = 3;
 
 pub const INITIAL_SPAWN_TIME: f32 = 1.2;
 const LOSE_COUNT: f32 = 30.;
-
-const FUN_A: f32 = 10.;
 
 // ······
 // Plugin
@@ -37,14 +35,17 @@ impl Plugin for SpiritPlugin {
             .add_systems(
                 Update,
                 (
+                    update_reservations,
+                    pathfinding,
+                    next_tile_spirit,
                     spawn_spirit,
                     check_lose_count,
-                    next_tile_spirit,
                     spirit_collision,
                     move_spirit,
                     animate_spirit,
                     integrate,
                 )
+                    .chain()
                     .run_if(in_state(GameState::Play)),
             )
             .add_systems(
@@ -74,12 +75,9 @@ impl Default for EndTimer {
 
 #[derive(Component)]
 pub struct Spirit {
-    prev_tile: Option<TilePos>,
     curr_tile: TilePos,
-    curr_distance: f32,
     next_tile: Option<TilePos>,
     next_pos: Vec2,
-    selected_end: Option<TilePos>,
     vel: Vec2,
     animate_timer: Timer,
 }
@@ -87,12 +85,9 @@ pub struct Spirit {
 impl Spirit {
     pub fn new(curr_tile: TilePos, curr_pos: Vec2) -> Self {
         Self {
-            prev_tile: Some(curr_tile),
             curr_tile,
-            curr_distance: std::f32::MAX,
             next_tile: None,
             next_pos: curr_pos,
-            selected_end: None,
             vel: Vec2::ZERO,
             animate_timer: Timer::from_seconds(0.5, TimerMode::Repeating),
         }
@@ -242,194 +237,168 @@ fn check_lose_count(
     }
 }
 
-fn next_tile_spirit(
-    mut cmd: Commands,
-    mut spirit: Query<(Entity, &Transform, &mut Spirit)>,
-    mut paths: Query<(&TilePos, &mut PathTile)>,
-    start: Query<Entity, With<StartTile>>,
-    end: Query<Entity, With<EndTile>>,
-    tilemap: Query<
-        (
-            &TilemapLayer,
-            &TilemapSize,
-            &TilemapGridSize,
-            &TilemapType,
-            &TileStorage,
-            &Transform,
-        ),
-        Without<Spirit>,
-    >,
+// A spirit occupies exactly one slot, on its destination while travelling and
+// on its current tile while waiting. Rebuild slots after edits so cancelled
+// moves and replaced tiles cannot leave queues permanently full.
+fn update_reservations(
+    mut spirits: Query<(&Transform, &mut Spirit)>,
+    mut paths: Query<&mut PathTile>,
+    starts: Query<(), With<StartTile>>,
+    tilemap: Query<(
+        &TilemapLayer,
+        &TilemapSize,
+        &TilemapGridSize,
+        &TilemapType,
+        &TileStorage,
+        &Transform,
+    )>,
 ) {
-    for (layer, map_size, grid_size, map_type, storage, map_trans) in tilemap.iter() {
-        match layer {
-            TilemapLayer::RiverStix => {}
-            _ => continue,
-        }
-        for (spirit_entity, trans, mut spirit) in spirit.iter_mut() {
-            if let Some(tile_pos) = pos_to_tile(
-                &trans.translation.xy(),
-                map_size,
-                grid_size,
-                map_type,
-                map_trans,
-            ) {
-                // Check if selected end tile is reachable
-                if let Some(selected_end) = spirit.selected_end {
-                    if let Some(entity) = storage.get(&tile_pos) {
-                        if let Ok((_, path)) = paths.get(entity) {
-                            if !path.distance.contains_key(&selected_end) {
-                                spirit.selected_end = None;
-                                spirit.next_tile = None;
-                                spirit.curr_distance = std::f32::MAX;
-                            }
-                        }
-                    }
-                }
+    for mut path in &mut paths {
+        path.count = 0;
+        path.cost = u32::MAX;
+    }
 
-                if spirit.next_tile.is_some()
-                    && spirit.selected_end.is_some()
-                    && spirit.curr_tile == tile_pos
+    for (layer, size, grid, kind, storage, transform) in &tilemap {
+        if !matches!(layer, TilemapLayer::RiverStix) {
+            continue;
+        }
+        for (trans, mut spirit) in &mut spirits {
+            if let Some(next) = spirit.next_tile {
+                let valid = storage
+                    .get(&next)
+                    .is_some_and(|id| paths.contains(id) && !starts.contains(id));
+                if !valid {
+                    spirit.next_tile = None;
+                } else if pos_to_tile(&trans.translation.xy(), size, grid, kind, transform)
+                    == Some(next)
                 {
+                    spirit.curr_tile = next;
+                    spirit.next_tile = None;
+                }
+            }
+
+            let reserved = spirit.next_tile.unwrap_or(spirit.curr_tile);
+            if let Some(id) = storage.get(&reserved) {
+                if let Ok(mut path) = paths.get_mut(id) {
+                    path.count += 1;
+                }
+            }
+        }
+    }
+}
+
+// One reverse Dijkstra search from all wells. Entering a full tile costs
+// more than any simple open route, but still lets a queue form if every
+// route is busy. Starts can send spirits but cannot carry through traffic.
+fn pathfinding(
+    tilemap: Query<(&TilemapLayer, &TilemapSize, &TileStorage)>,
+    mut starts: Query<&mut StartTile>,
+    ends: Query<&TilePos, With<EndTile>>,
+    mut paths: Query<&mut PathTile>,
+) {
+    for (layer, size, storage) in &tilemap {
+        if !matches!(layer, TilemapLayer::RiverStix) {
+            continue;
+        }
+        let mut open = BinaryHeap::new();
+        let entry_cost = |path: &PathTile| {
+            if path.count >= MAX_SPIRITS_IN_TILE {
+                size.x * size.y + 1
+            } else {
+                1
+            }
+        };
+        for pos in &ends {
+            let Some(id) = storage.get(pos) else { continue };
+            let Ok(mut path) = paths.get_mut(id) else {
+                continue;
+            };
+            path.cost = entry_cost(&path);
+            open.push(Reverse((path.cost, pos.x, pos.y)));
+        }
+
+        while let Some(Reverse((cost, x, y))) = open.pop() {
+            for next in get_neighbours(&TilePos { x, y }, size) {
+                let Some(id) = storage.get(&next) else {
+                    continue;
+                };
+                let Ok(mut path) = paths.get_mut(id) else {
+                    continue;
+                };
+                // All incoming edges have the same weight for this tile,
+                // so the first visit from the cheapest neighbour is optimal.
+                if path.cost != u32::MAX {
                     continue;
                 }
-                spirit.curr_tile = tile_pos;
-
-                // If it arrived at the next tile (or if there is no next tile)
-                // Get the next tile
-                if spirit.next_tile.is_none() || spirit.next_tile.unwrap() == tile_pos {
-                    spirit.next_tile = None;
-                    // If the spirit is on the end tile, despawn
-                    if let Some(entity) = storage.get(&tile_pos) {
-                        if end.get(entity).is_ok() {
-                            continue;
-                        }
-                        if let Some(end) = spirit.selected_end {
-                            if let Ok((_, path)) = paths.get(entity) {
-                                spirit.curr_distance =
-                                    *path.distance.get(&end).unwrap_or(&spirit.curr_distance);
-                            }
-                        }
-                    }
-
-                    // Get the possible next tiles (they must be paths)
-                    let neighbour_list = get_neighbours(&tile_pos, map_size);
-                    let neighbours = neighbour_list
-                        .iter()
-                        .filter_map(|pos| storage.get(pos))
-                        .filter_map(|entity| {
-                            if let Ok((pos, path)) = paths.get(entity) {
-                                if start.get(entity).is_ok() {
-                                    return None;
-                                }
-                                Some((pos, path))
-                            } else {
-                                None
-                            }
-                        });
-
-                    let n = neighbours.clone().count();
-
-                    // If there are no surrounding paths, check if the spirit is on a path
-                    // If it is not, despawn
-                    if n == 0 {
-                        if let Some(entity) = storage.get(&tile_pos) {
-                            if paths.get(entity).is_err() {
-                                cmd.get_entity(spirit_entity).unwrap().despawn_recursive();
-                            }
-                        }
-                    }
-
-                    // If the spirit is not on a path, reset the current distance
-                    if let Some(entity) = storage.get(&tile_pos) {
-                        if paths.get(entity).is_err() {
-                            spirit.curr_distance = std::f32::MAX;
-                        }
-                    }
-
-                    // Choose the next tile to move to
-                    // For this, it must have a path score less than the current one, or else it will stay put
-                    // Also, we must check that there are not too many entities in this path
-                    // From the possible next tiles, it chooses the one with the lowest score
-                    let mut reset_distance = false;
-                    let next = neighbours
-                        .map(|(pos, path)| {
-                            let min_dist = |a: &f32, b: &f32| {
-                                let r = rand::thread_rng().gen_range(-FUN_A / 2.0..FUN_A / 2.0);
-                                (a + r).partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                            };
-
-                            // Get the end position
-                            // If there is no selected end, calculate the closest one
-                            let (end, dist) = if let Some(end) = spirit.selected_end {
-                                (
-                                    spirit.selected_end.as_ref().unwrap(),
-                                    path.distance.get(&end).unwrap_or(&std::f32::MAX),
-                                )
-                            } else {
-                                path.distance
-                                    .iter()
-                                    .min_by(|(_, a), (_, b)| min_dist(a, b))
-                                    .unwrap_or((&tile_pos, &std::f32::MAX))
-                            };
-
-                            // If the selected end is different from the current one, reset the distance
-                            if let Some(s_end) = spirit.selected_end {
-                                if s_end != *end {
-                                    reset_distance = true;
-                                }
-                            }
-
-                            // Add a random offset to the distance
-                            let r = rand::thread_rng().gen_range(0.0..0.1);
-
-                            (*pos, *dist + r, Some(*end), path.count)
-                        })
-                        .filter(|(pos, dist, _, count)| {
-                            let is_start = if let Some(entity) = storage.get(pos) {
-                                start.get(entity).is_ok()
-                            } else {
-                                false
-                            };
-                            let is_prev = if let Some(prev) = spirit.prev_tile {
-                                prev == *pos
-                            } else {
-                                false
-                            };
-                            let is_further = *dist < spirit.curr_distance;
-                            *count < MAX_SPIRITS_IN_TILE && is_further && !is_start && !is_prev
-                        })
-                        .min_by(|(_, a, _, _), (_, b, _, _)| {
-                            a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal)
-                        });
-
-                    if reset_distance {
-                        spirit.curr_distance = std::f32::MAX;
-                    }
-
-                    if next.is_none() {
-                        spirit.prev_tile = None;
-                        spirit.selected_end = None;
-                        continue;
-                    }
-
-                    spirit.prev_tile = Some(spirit.curr_tile);
-                    spirit.next_tile = Some(next.unwrap().0);
-                    spirit.next_pos =
-                        tile_to_pos(&spirit.next_tile.unwrap(), grid_size, map_type, map_trans);
-                    spirit.selected_end = next.unwrap().2;
-
-                    // Update counts
-                    if let Some(entity) = storage.get(&spirit.next_tile.unwrap()) {
-                        if let Ok((_, mut path)) = paths.get_mut(entity) {
-                            path.count += 1;
-                        }
-                    }
-                    if let Some(entity) = storage.get(&spirit.prev_tile.unwrap()) {
-                        if let Ok((_, mut path)) = paths.get_mut(entity) {
-                            path.count = path.count.saturating_sub(1);
-                        }
-                    }
+                path.cost = cost + entry_cost(&path);
+                if let Ok(mut start) = starts.get_mut(id) {
+                    start.completed_once = true;
+                } else {
+                    open.push(Reverse((path.cost, next.x, next.y)));
                 }
+            }
+        }
+    }
+}
+
+fn next_tile_spirit(
+    mut cmd: Commands,
+    mut spirits: Query<(Entity, &mut Spirit)>,
+    mut paths: Query<&mut PathTile>,
+    starts: Query<(), With<StartTile>>,
+    ends: Query<(), With<EndTile>>,
+    tilemap: Query<(
+        &TilemapLayer,
+        &TilemapSize,
+        &TilemapGridSize,
+        &TilemapType,
+        &TileStorage,
+        &Transform,
+    )>,
+) {
+    for (layer, size, grid, kind, storage, transform) in &tilemap {
+        if !matches!(layer, TilemapLayer::RiverStix) {
+            continue;
+        }
+        for (entity, mut spirit) in &mut spirits {
+            if spirit.next_tile.is_some() {
+                continue;
+            }
+
+            let pos = spirit.curr_tile;
+            let Some(current) = storage.get(&pos) else {
+                continue;
+            };
+            spirit.next_pos = tile_to_pos(&pos, grid, kind, transform);
+            if ends.contains(current) {
+                continue;
+            }
+
+            let cost = paths.get(current).map_or(u32::MAX, |path| path.cost);
+            let mut has_neighbour = false;
+            let next = get_neighbours(&pos, size)
+                .filter_map(|pos| {
+                    let id = storage.get(&pos)?;
+                    let path = paths.get(id).ok()?;
+                    if starts.contains(id) {
+                        return None;
+                    }
+                    has_neighbour = true;
+                    (path.count < MAX_SPIRITS_IN_TILE && path.cost < cost)
+                        .then_some((pos, id, path.cost, path.count))
+                })
+                .min_by_key(|&(_, _, cost, count)| (cost, count));
+
+            if let Some((next, id, _, _)) = next {
+                spirit.next_tile = Some(next);
+                spirit.next_pos = tile_to_pos(&next, grid, kind, transform);
+                paths.get_mut(id).unwrap().count += 1;
+                if let Ok(mut path) = paths.get_mut(current) {
+                    path.count -= 1;
+                }
+            } else if !has_neighbour && !paths.contains(current) {
+                // The player erased the river under this spirit and all exits from it.
+                cmd.entity(entity).despawn_recursive();
             }
         }
     }
@@ -508,3 +477,6 @@ fn animate_spirit(time: Res<Time>, mut spirits: Query<(&mut Spirit, &mut Texture
         };
     }
 }
+
+#[cfg(test)]
+mod tests;
