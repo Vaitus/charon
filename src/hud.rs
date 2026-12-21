@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy_persistent::Persistent;
 
 use crate::{
-    config::{GameScore, Keybinds},
+    config::{GameOptions, GameScore, Keybinds},
     input::Bind,
     load::GameAssets,
     tilemap::TilesAvailable,
@@ -23,9 +23,11 @@ impl Plugin for HudPlugin {
         app.add_systems(OnEnter(GameState::Play), init_hud)
             .add_systems(
                 Update,
-                update_hud.run_if(
-                    in_state(GameState::Play).and_then(resource_exists::<TilesAvailable>()),
-                ),
+                (
+                    update_hud.run_if(resource_exists::<TilesAvailable>()),
+                    handle_mute_button,
+                )
+                    .run_if(in_state(GameState::Play)),
             )
             .add_systems(OnExit(GameState::Play), exit_hud);
     }
@@ -36,6 +38,9 @@ impl Plugin for HudPlugin {
 // ··········
 
 #[derive(Component)]
+struct HudRoot;
+
+#[derive(Component)]
 struct ScoreText;
 
 #[derive(Component)]
@@ -44,18 +49,30 @@ struct TilesText;
 #[derive(Component)]
 struct ControlHint;
 
+#[derive(Component)]
+struct MuteButton;
+
 // ·······
 // Systems
 // ·······
+
+fn mute_button_label(muted: bool) -> &'static str {
+    if muted {
+        "Unmute"
+    } else {
+        "Mute"
+    }
+}
 
 fn init_hud(
     mut cmd: Commands,
     game_assets: Res<GameAssets>,
     keys: Res<Persistent<Keybinds>>,
     style: Res<UIStyle>,
+    opts: Res<Persistent<GameOptions>>,
     mut node: Query<Entity, With<UiNode>>,
 ) {
-    // Main menu layout
+    // HUD layout
     if let Ok(node) = node.get_single_mut() {
         if let Some(mut node) = cmd.get_entity(node) {
             node.with_children(|parent| {
@@ -80,22 +97,27 @@ fn init_hud(
                          ..default()
                      }),
                     ControlHint,
+                    HudRoot,
                     UI_LAYER,
                 ));
                 parent
-                    .spawn(NodeBundle {
-                        style: Style {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(5.0),
-                            top: Val::Px(5.0),
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            column_gap: Val::Px(4.),
+                    .spawn((
+                        NodeBundle {
+                            style: Style {
+                                position_type: PositionType::Absolute,
+                                left: Val::Px(5.0),
+                                top: Val::Px(5.0),
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                column_gap: Val::Px(4.),
+                                ..default()
+                            },
                             ..default()
                         },
-                        ..default()
-                    })
+                        HudRoot,
+                        UI_LAYER,
+                    ))
                     .with_children(|tiles| {
                         tiles.spawn((
                             ImageBundle {
@@ -116,36 +138,63 @@ fn init_hud(
                     });
 
                 parent
-                    .spawn(NodeBundle {
-                        style: Style {
-                            position_type: PositionType::Absolute,
-                            right: Val::Px(5.0),
-                            top: Val::Px(5.0),
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            column_gap: Val::Px(4.),
-                            ..default()
-                        },
-                        ..default()
-                    })
-                    .with_children(|score| {
-                        UIText::new(&style, "0", Some(ScoreText)).add(score);
-
-                        score.spawn((
-                            ImageBundle {
-                                image: UiImage {
-                                    texture: game_assets.coin_icon.clone(),
-                                    ..default()
-                                },
-                                style: Style {
-                                    width: Val::Px(style.text.font_size + 4.),
-                                    ..default()
-                                },
+                    .spawn((
+                        NodeBundle {
+                            style: Style {
+                                position_type: PositionType::Absolute,
+                                right: Val::Px(5.0),
+                                top: Val::Px(5.0),
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                column_gap: Val::Px(12.),
                                 ..default()
                             },
-                            UI_LAYER,
-                        ));
+                            ..default()
+                        },
+                        HudRoot,
+                        UI_LAYER,
+                    ))
+                    .with_children(|top_right| {
+                        top_right
+                            .spawn((
+                                NodeBundle {
+                                    style: Style {
+                                        flex_direction: FlexDirection::Row,
+                                        align_items: AlignItems::Center,
+                                        justify_content: JustifyContent::Center,
+                                        column_gap: Val::Px(4.),
+                                        ..default()
+                                    },
+                                    ..default()
+                                },
+                                UI_LAYER,
+                            ))
+                            .with_children(|score| {
+                                UIText::new(&style, "0", Some(ScoreText)).add(score);
+
+                                score.spawn((
+                                    ImageBundle {
+                                        image: UiImage {
+                                            texture: game_assets.coin_icon.clone(),
+                                            ..default()
+                                        },
+                                        style: Style {
+                                            width: Val::Px(style.text.font_size + 4.),
+                                            ..default()
+                                        },
+                                        ..default()
+                                    },
+                                    UI_LAYER,
+                                ));
+                            });
+
+                        UIButton::new(&style, mute_button_label(opts.muted), Some(MuteButton))
+                            .with_width(Val::Auto)
+                            .with_min_width(Val::Px(96.))
+                            .with_height(Val::Auto)
+                            .with_padding(UiRect::axes(Val::Px(12.), Val::Px(6.)))
+                            .add(top_right);
                     });
             });
         }
@@ -185,11 +234,117 @@ fn update_hud(
     }
 }
 
-fn exit_hud(
-    mut cmd: Commands,
-    text: Query<Entity, Or<(With<ScoreText>, With<TilesText>, With<ControlHint>)>>,
+fn handle_mute_button(
+    mut opts: ResMut<Persistent<GameOptions>>,
+    mut text: Query<&mut Text>,
+    mut buttons: Query<
+        (&Interaction, &Children, &mut BackgroundColor),
+        (With<MuteButton>, Changed<Interaction>),
+    >,
 ) {
-    for text in text.iter() {
-        cmd.entity(text).despawn_recursive();
+    for (inter, children, mut bg) in &mut buttons {
+        let Some(mut text) = children
+            .iter()
+            .next()
+            .and_then(|child| text.get_mut(*child).ok())
+        else {
+            continue;
+        };
+
+        match inter {
+            Interaction::Pressed => {
+                bg.0 = opts.color.dark;
+                text.sections[0].style.color = opts.color.light;
+
+                opts.update(|opts| {
+                    opts.muted = !opts.muted;
+                })
+                .unwrap_or_else(|e| error!("Failed to update mute option: {}", e));
+
+                text.sections[0].value = mute_button_label(opts.muted).to_string();
+            }
+            Interaction::Hovered => {
+                bg.0 = opts.color.mid;
+                text.sections[0].style.color = opts.color.dark;
+            }
+            Interaction::None => {
+                bg.0 = opts.color.light;
+                text.sections[0].style.color = opts.color.dark;
+            }
+        }
+    }
+}
+
+fn exit_hud(mut cmd: Commands, hud: Query<Entity, With<HudRoot>>) {
+    for entity in hud.iter() {
+        cmd.entity(entity).despawn_recursive();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_persistent::{Persistent, StorageFormat};
+
+    #[test]
+    fn mute_button_label_reflects_state() {
+        assert_eq!(mute_button_label(false), "Mute");
+        assert_eq!(mute_button_label(true), "Unmute");
+    }
+
+    #[test]
+    fn clicking_mute_button_toggles_muted_option_and_label() {
+        let mut app = App::new();
+        let path = std::env::temp_dir().join(format!(
+            "charon_mute_test_{}.toml",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        app.insert_resource(
+            Persistent::<GameOptions>::builder()
+                .name("options")
+                .format(StorageFormat::Toml)
+                .path(&path)
+                .default(GameOptions::default())
+                .build()
+                .expect("failed to build test GameOptions"),
+        );
+        app.add_systems(Update, handle_mute_button);
+
+        let text_entity = app
+            .world
+            .spawn(TextBundle::from_section("Mute", TextStyle::default()))
+            .id();
+        let button_entity = app
+            .world
+            .spawn((ButtonBundle::default(), MuteButton))
+            .push_children(&[text_entity])
+            .id();
+
+        app.update();
+        assert!(!app.world.resource::<Persistent<GameOptions>>().muted);
+
+        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Pressed;
+        app.update();
+        assert!(app.world.resource::<Persistent<GameOptions>>().muted);
+        assert_eq!(
+            app.world.get::<Text>(text_entity).unwrap().sections[0].value,
+            "Unmute"
+        );
+
+        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Hovered;
+        app.update();
+        assert!(app.world.resource::<Persistent<GameOptions>>().muted);
+
+        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Pressed;
+        app.update();
+        assert!(!app.world.resource::<Persistent<GameOptions>>().muted);
+        assert_eq!(
+            app.world.get::<Text>(text_entity).unwrap().sections[0].value,
+            "Mute"
+        );
+
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -219,6 +219,21 @@ impl<T: Component> UIButton<T> {
         self
     }
 
+    pub fn with_min_width(mut self, min_width: Val) -> Self {
+        self.button.style.min_width = min_width;
+        self
+    }
+
+    pub fn with_height(mut self, height: Val) -> Self {
+        self.button.style.height = height;
+        self
+    }
+
+    pub fn with_padding(mut self, padding: UiRect) -> Self {
+        self.button.style.padding = padding;
+        self
+    }
+
     pub fn with_font_scale(mut self, scale: f32) -> Self {
         self.text.text.sections[0].style.font_size *= scale;
         self

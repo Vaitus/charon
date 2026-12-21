@@ -64,6 +64,8 @@ impl Default for ColorPalette {
 pub struct GameOptions {
     pub font_size: FontSize,
     pub color: ColorPalette,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 // Keybinds

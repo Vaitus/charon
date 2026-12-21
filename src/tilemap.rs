@@ -219,8 +219,12 @@ fn select_tile(
         &TilemapType,
         &Transform,
     )>,
+    ui_interactions: Query<&Interaction, With<Button>>,
 ) {
     selected.0 = None;
+    if ui_interactions.iter().any(|i| *i != Interaction::None) {
+        return;
+    }
     let Ok((camera_transform, camera)) = camera.get_single() else {
         return;
     };
@@ -625,5 +629,18 @@ mod tests {
         assert_eq!(app.world.query::<&StartTile>().iter(&app.world).count(), 2);
         assert_eq!(app.world.resource::<TilesAvailable>().0, 17);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn active_ui_button_clears_selected_tile() {
+        let mut app = App::new();
+        app.insert_resource(SelectedPos(Some(TilePos { x: 10, y: 10 })))
+            .insert_resource(LevelSize(TilemapSize { x: 8, y: 3 }))
+            .add_systems(Update, select_tile);
+        app.world.spawn((Button, Interaction::Pressed));
+
+        app.update();
+
+        assert_eq!(app.world.resource::<SelectedPos>().0, None);
     }
 }
