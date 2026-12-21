@@ -9,6 +9,7 @@ use rand::Rng;
 
 use crate::{
     config::GameScore,
+    game::flow_scale,
     load::{SpiritAssets, StartAssets},
     tilemap::{
         get_neighbours, pos_to_tile, tile_to_pos, EndTile, PathTile, StartTile, TilemapLayer,
@@ -16,12 +17,13 @@ use crate::{
     GameState,
 };
 
-const SPIRIT_SPEED: f32 = 200.;
+const BASE_SPIRIT_SPEED: f32 = 200.;
 const SPIRIT_SIZE: f32 = 50.;
 pub const MAX_SPIRITS_IN_TILE: u32 = 3;
 
 pub const INITIAL_SPAWN_TIME: f32 = 1.2;
-const LOSE_COUNT: f32 = 30.;
+const BASE_END_TIME: f32 = 0.25;
+const LOSE_SECONDS: f32 = 20.;
 
 // ······
 // Plugin
@@ -65,7 +67,7 @@ pub struct EndTimer(Timer);
 
 impl Default for EndTimer {
     fn default() -> Self {
-        Self(Timer::from_seconds(0.25, TimerMode::Repeating))
+        Self(Timer::from_seconds(BASE_END_TIME, TimerMode::Repeating))
     }
 }
 
@@ -103,11 +105,13 @@ pub struct LoseText;
 
 fn reset_spirits(
     mut cmd: Commands,
+    mut end_timer: ResMut<EndTimer>,
     mut spirits: Query<Entity, Or<(With<Spirit>, With<LoseText>)>>,
 ) {
     for entity in spirits.iter_mut() {
         cmd.entity(entity).despawn_recursive();
     }
+    *end_timer = EndTimer::default();
 }
 
 fn spawn_spirit(
@@ -119,7 +123,8 @@ fn spawn_spirit(
 ) {
     for (start_pos, mut start_tile, mut start_path) in start.iter_mut() {
         if start_tile.spawn_timer.tick(time.delta()).just_finished() {
-            start_tile.lose_counter += 1.;
+            let period = start_tile.spawn_timer.duration().as_secs_f32();
+            start_tile.lose_counter += period;
 
             for (layer, grid_size, map_type, trans) in tilemap.iter() {
                 match layer {
@@ -152,9 +157,9 @@ fn spawn_spirit(
                     },
                     Spirit::new(*start_pos, pos),
                 ));
-                start_tile.lose_counter = (start_tile.lose_counter - 2.).max(0.);
+                start_tile.lose_counter = (start_tile.lose_counter - 2. * period).max(0.);
 
-                // Reduce timer 0.01 seconds until it is 0.5
+                // Reduce timer 0.005 seconds until it is 0.5
                 let duration = start_tile.spawn_timer.duration().as_millis();
                 if duration > 500 {
                     start_tile
@@ -209,7 +214,7 @@ fn check_lose_count(
         };
 
         if let Ok(mut text) = text.get_mut(lose_text.unwrap()) {
-            let remainder = (LOSE_COUNT - start.lose_counter) / 2. - 3.;
+            let remainder = LOSE_SECONDS - start.lose_counter;
 
             if remainder <= 5. {
                 if end_timer.0.finished() {
@@ -223,15 +228,15 @@ fn check_lose_count(
                 *color = TileColor(Color::default());
             }
 
-            text.sections[0].value = if remainder <= 0. {
+            text.sections[0].value = if remainder <= 3. {
                 "!!!".to_string()
             } else if remainder > 10. {
                 "".to_string()
             } else {
-                remainder.round().to_string()
+                remainder.ceil().to_string()
             };
         }
-        if start.lose_counter >= LOSE_COUNT {
+        if start.lose_counter >= LOSE_SECONDS {
             state.set(GameState::End);
         }
     }
@@ -412,6 +417,10 @@ fn clear_end_count(
     spirits: Query<(Entity, &Spirit)>,
     mut timer: ResMut<EndTimer>,
 ) {
+    let target_duration = Duration::from_secs_f32(BASE_END_TIME / flow_scale(score.score));
+    if timer.0.duration() != target_duration {
+        timer.0.set_duration(target_duration);
+    }
     if !timer.0.tick(time.delta()).just_finished() {
         return;
     }
@@ -427,18 +436,39 @@ fn clear_end_count(
     }
 }
 
-fn move_spirit(mut spirits: Query<(&mut Spirit, &Transform)>) {
+fn frame_lerp(rate_at_60fps: f32, dt: f32) -> f32 {
+    let clamped = rate_at_60fps.clamp(0.0, 1.0);
+    if clamped >= 1.0 {
+        1.0
+    } else {
+        1.0 - (1.0 - clamped).powf(dt * 60.0)
+    }
+}
+
+fn move_spirit(
+    time: Res<Time>,
+    score: Option<Res<Persistent<GameScore>>>,
+    mut spirits: Query<(&mut Spirit, &Transform)>,
+) {
+    let speed = BASE_SPIRIT_SPEED * flow_scale(score.map_or(0, |s| s.score));
+    let alpha = frame_lerp(0.1, time.delta_seconds());
     for (mut spirit, trans) in spirits.iter_mut() {
         // Move towards next tile
         let delta = spirit.next_pos - trans.translation.xy();
         let dir = delta.normalize_or_zero();
         spirit.vel = spirit
             .vel
-            .lerp(dir * SPIRIT_SPEED.min(delta.length_squared()), 0.1);
+            .lerp(dir * speed.min(delta.length_squared()), alpha);
     }
 }
 
-fn spirit_collision(mut spirits: Query<(&mut Spirit, &Transform)>) {
+fn spirit_collision(
+    time: Res<Time>,
+    score: Option<Res<Persistent<GameScore>>>,
+    mut spirits: Query<(&mut Spirit, &Transform)>,
+) {
+    let speed = BASE_SPIRIT_SPEED * flow_scale(score.map_or(0, |s| s.score));
+    let dt = time.delta_seconds();
     let mut iter = spirits.iter_combinations_mut();
     while let Some([(mut sa, ta), (mut sb, tb)]) = iter.fetch_next() {
         let delta = ta.translation.xy() - tb.translation.xy();
@@ -448,8 +478,9 @@ fn spirit_collision(mut spirits: Query<(&mut Spirit, &Transform)>) {
             // Add random offset
             let r = rand::thread_rng().gen_range(-1.0..1.0);
             let dir = (dir + Vec2::new(r, r)).normalize_or_zero();
-            sa.vel = sa.vel.lerp(dir * SPIRIT_SPEED, 3. / dist.max(3.));
-            sb.vel = sb.vel.lerp(-dir * SPIRIT_SPEED, 3. / dist.max(3.));
+            let alpha = frame_lerp(3. / dist.max(3.), dt);
+            sa.vel = sa.vel.lerp(dir * speed, alpha);
+            sb.vel = sb.vel.lerp(-dir * speed, alpha);
         }
     }
 }

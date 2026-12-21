@@ -144,3 +144,39 @@ fn a_spirit_can_leave_an_erased_tile_but_cannot_jump_a_gap() {
         Some(tile(2))
     );
 }
+
+#[test]
+fn frame_lerp_matches_60fps_and_composes_across_frame_rates() {
+    assert!((frame_lerp(0.1, 1.0 / 60.0) - 0.1).abs() < 1e-6);
+    // Two 60 FPS steps should equal one 30 FPS step.
+    let one_30 = 1.0 - frame_lerp(0.1, 1.0 / 30.0);
+    let two_60 = (1.0 - frame_lerp(0.1, 1.0 / 60.0)).powi(2);
+    assert!((one_30 - two_60).abs() < 1e-6);
+}
+
+#[test]
+fn lose_counter_tracks_seconds_regardless_of_spawn_interval() {
+    let mut fresh = StartTile::default();
+    let mut maxed = StartTile {
+        spawn_timer: Timer::from_seconds(0.5, TimerMode::Repeating),
+        ..default()
+    };
+    let step = Duration::from_millis(50);
+    let mut fresh_loss_time = None;
+    let mut maxed_loss_time = None;
+    for i in 1..=600 {
+        let t = i as f32 * 0.05;
+        for (tile, out) in [(&mut fresh, &mut fresh_loss_time), (&mut maxed, &mut maxed_loss_time)] {
+            if out.is_none() && tile.spawn_timer.tick(step).just_finished() {
+                tile.lose_counter += tile.spawn_timer.duration().as_secs_f32();
+                if tile.lose_counter >= LOSE_SECONDS {
+                    *out = Some(t);
+                }
+            }
+        }
+    }
+    let fresh_t = fresh_loss_time.expect("fresh start should time out");
+    let maxed_t = maxed_loss_time.expect("maxed start should time out");
+    assert!((fresh_t - LOSE_SECONDS).abs() <= 1.25, "fresh={fresh_t}");
+    assert!((maxed_t - LOSE_SECONDS).abs() <= 0.55, "maxed={maxed_t}");
+}
