@@ -280,6 +280,7 @@ fn souls_saved_in_a_minute(frame: f32, flow_score: u32) -> u32 {
         .insert_resource(SpiritAssets {
             stix: default(),
             stix_layout: default(),
+            disc: default(),
         })
         .insert_resource(StartAssets {
             bevy_icon: default(),
@@ -319,4 +320,19 @@ fn fast_forward_saves_as_many_souls_as_normal_speed() {
             "normal {normal}, fast {fast}"
         );
     }
+}
+
+#[test]
+fn countdown_stays_readable_when_zoomed_out() {
+    let on_screen = |zoom| COUNTDOWN_SIZE * countdown_scale(zoom, 8., false) / zoom;
+    assert_eq!(on_screen(0.9), COUNTDOWN_SIZE);
+    assert_eq!(on_screen(2.5), COUNTDOWN_SIZE);
+    // It never hides more than the entrance and a bit around it
+    assert_eq!(
+        COUNTDOWN_SIZE * countdown_scale(10., 8., false),
+        COUNTDOWN_MAX_WORLD_SIZE
+    );
+    // The last seconds pulse, unless flashing is reduced
+    assert!(countdown_scale(1., 3.9, false) > countdown_scale(1., 3.1, false));
+    assert_eq!(countdown_scale(1., 3.9, true), 1.);
 }

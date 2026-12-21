@@ -92,6 +92,10 @@ pub struct SpiritAssets {
 
     #[asset(texture_atlas_layout(tile_size_x = 128, tile_size_y = 128, columns = 6, rows = 1))]
     pub stix_layout: Handle<TextureAtlasLayout>,
+
+    // A white circle to tint
+    #[asset(path = "sprites/disc.png")]
+    pub disc: Handle<Image>,
 }
 
 #[derive(AssetCollection, Resource)]

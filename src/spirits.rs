@@ -10,7 +10,7 @@ use rand::Rng;
 
 use crate::{
     config::{GameOptions, GameScore},
-    game::flow_scale,
+    game::{flow_scale, GameCam},
     load::{SpiritAssets, StartAssets},
     tilemap::{
         get_neighbours, pos_to_tile, tile_to_pos, EndTile, PathTile, StartTile, TilemapLayer,
@@ -27,6 +27,12 @@ const MIN_SPAWN_TIME: Duration = Duration::from_millis(500);
 const SPAWN_STEP: Duration = Duration::from_millis(5);
 const BASE_END_TIME: f32 = 0.25;
 const LOSE_SECONDS: f32 = 20.;
+// The countdown keeps this diameter in pixels when the camera zooms out, up to a
+// size in the world where it would cover the tiles around the entrance.
+const COUNTDOWN_SIZE: f32 = 56.;
+const COUNTDOWN_MAX_WORLD_SIZE: f32 = 160.;
+const COUNTDOWN_SECONDS: f32 = 10.;
+const URGENT_SECONDS: f32 = 5.;
 const WARNING_COLOR: Color = Color::linear_rgb(1.0, 0.2, 0.5);
 
 // ······
@@ -46,6 +52,7 @@ impl Plugin for SpiritPlugin {
                     next_tile_spirit,
                     spawn_spirit,
                     check_lose_count,
+                    draw_countdown,
                     spirit_collision,
                     move_spirit,
                     animate_spirit,
@@ -100,8 +107,9 @@ impl Spirit {
     }
 }
 
-#[derive(Component)]
-pub struct LoseText;
+// Seconds left on the countdown of an entrance, while it is shown
+#[derive(Component, Default)]
+pub struct LoseText(Option<f32>);
 
 impl StartTile {
     fn record_miss(&mut self) {
@@ -188,10 +196,11 @@ fn check_lose_count(
     mut cmd: Commands,
     mut state: ResMut<NextState<GameState>>,
     assets: Res<StartAssets>,
+    spirit_assets: Res<SpiritAssets>,
     end_timer: Res<EndTimer>,
     opts: Res<Persistent<GameOptions>>,
     mut start: Query<(&TilePos, &mut TileColor, &mut StartTile)>,
-    mut text: Query<&mut Text2d, With<LoseText>>,
+    mut text: Query<(&mut Text2d, &mut LoseText)>,
     tilemap: Query<(&TilemapLayer, &TilemapGridSize, &TilemapType, &Transform)>,
 ) {
     for (pos, mut color, mut start) in start.iter_mut() {
@@ -208,10 +217,22 @@ fn check_lose_count(
                 start.lose_text = Some(
                     cmd.spawn((
                         Text2d::default(),
-                        TextFont::from_font_size(48.).with_font(assets.font.clone()),
-                        TextColor(Color::srgb(0.9, 0.4, 0.6)),
+                        TextFont::from_font_size(34.).with_font(assets.font.clone()),
+                        TextColor(Color::srgb(1., 0.96, 0.86)),
+                        // Above the spirits
                         Transform::from_translation(pos.extend(10.)),
-                        LoseText,
+                        Visibility::Hidden,
+                        LoseText::default(),
+                        children![
+                            (
+                                countdown_disc(&spirit_assets, COUNTDOWN_SIZE),
+                                Transform::from_xyz(0., 2.5, -0.2),
+                            ),
+                            (
+                                countdown_disc(&spirit_assets, COUNTDOWN_SIZE - 8.),
+                                Transform::from_xyz(0., 2.5, -0.1),
+                            ),
+                        ],
                     ))
                     .id(),
                 );
@@ -219,10 +240,10 @@ fn check_lose_count(
             continue;
         };
 
-        if let Ok(mut text) = text.get_mut(lose_text.unwrap()) {
+        if let Ok((mut text, mut countdown)) = text.get_mut(lose_text.unwrap()) {
             let remainder = start.time_until_loss();
 
-            if remainder <= 5. {
+            if remainder <= URGENT_SECONDS {
                 if opts.reduce_flashing {
                     *color = TileColor(WARNING_COLOR);
                 } else if end_timer.0.is_finished() {
@@ -236,15 +257,50 @@ fn check_lose_count(
                 *color = TileColor(Color::default());
             }
 
-            let label = &mut text.0;
-            if start.lose_counter <= 0. || remainder > 10. {
-                label.clear();
-            } else {
-                *label = (remainder.ceil() as u32).max(1).to_string();
+            countdown.0 =
+                (start.lose_counter > 0. && remainder <= COUNTDOWN_SECONDS).then_some(remainder);
+            if let Some(remainder) = countdown.0 {
+                let label = (remainder.ceil() as u32).max(1).to_string();
+                if text.0 != label {
+                    text.0 = label;
+                }
             }
         }
         if start.lose_counter >= LOSE_SECONDS {
             state.set(GameState::End);
+        }
+    }
+}
+
+fn draw_countdown(
+    opts: Res<Persistent<GameOptions>>,
+    cam: Query<&Projection, With<GameCam>>,
+    mut countdowns: Query<(&LoseText, &mut Transform, &mut Visibility, &Children)>,
+    mut discs: Query<&mut Sprite>,
+) {
+    let zoom = match cam.single() {
+        Ok(Projection::Orthographic(proj)) => proj.scale,
+        _ => 1.,
+    };
+
+    for (countdown, mut trans, mut visible, children) in &mut countdowns {
+        let Some(remaining) = countdown.0 else {
+            visible.set_if_neq(Visibility::Hidden);
+            continue;
+        };
+        visible.set_if_neq(Visibility::Inherited);
+        trans.scale = Vec3::splat(countdown_scale(zoom, remaining, opts.reduce_flashing));
+
+        let urgent = remaining <= URGENT_SECONDS;
+        let [edge, fill] = if urgent {
+            [Color::srgb(1., 0.96, 0.86), Color::srgb(0.78, 0.08, 0.24)]
+        } else {
+            [Color::srgb(1., 0.48, 0.66), Color::srgb(0.08, 0.04, 0.14)]
+        };
+        for (disc, color) in children.iter().zip([edge, fill]) {
+            if let Ok(mut disc) = discs.get_mut(disc) {
+                disc.color = color;
+            }
         }
     }
 }
@@ -441,6 +497,24 @@ fn clear_end_count(
             }
         }
     }
+}
+
+fn countdown_disc(assets: &SpiritAssets, size: f32) -> Sprite {
+    Sprite {
+        image: assets.disc.clone(),
+        custom_size: Some(Vec2::splat(size)),
+        ..default()
+    }
+}
+
+// Cancel the zoom, so that the number is as easy to read on a large map as on a small one
+fn countdown_scale(zoom: f32, remaining: f32, steady: bool) -> f32 {
+    let scale = zoom.min(COUNTDOWN_MAX_WORLD_SIZE / COUNTDOWN_SIZE);
+    if steady || remaining > URGENT_SECONDS {
+        return scale;
+    }
+    // Jump on every new second and settle back
+    scale * (1. + 0.25 * remaining.fract().powi(2))
 }
 
 fn frame_lerp(rate_at_60fps: f32, dt: f32) -> f32 {
