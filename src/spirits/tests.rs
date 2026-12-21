@@ -158,7 +158,7 @@ fn frame_lerp_matches_60fps_and_composes_across_frame_rates() {
 fn lose_counter_tracks_seconds_regardless_of_spawn_interval() {
     let mut fresh = StartTile::default();
     let mut maxed = StartTile {
-        spawn_timer: Timer::from_seconds(0.5, TimerMode::Repeating),
+        spawn_timer: Timer::new(MIN_SPAWN_TIME, TimerMode::Repeating),
         ..default()
     };
     let step = Duration::from_millis(50);
@@ -166,9 +166,12 @@ fn lose_counter_tracks_seconds_regardless_of_spawn_interval() {
     let mut maxed_loss_time = None;
     for i in 1..=600 {
         let t = i as f32 * 0.05;
-        for (tile, out) in [(&mut fresh, &mut fresh_loss_time), (&mut maxed, &mut maxed_loss_time)] {
+        for (tile, out) in [
+            (&mut fresh, &mut fresh_loss_time),
+            (&mut maxed, &mut maxed_loss_time),
+        ] {
             if out.is_none() && tile.spawn_timer.tick(step).just_finished() {
-                tile.lose_counter += tile.spawn_timer.duration().as_secs_f32();
+                tile.record_miss();
                 if tile.lose_counter >= LOSE_SECONDS {
                     *out = Some(t);
                 }
@@ -179,4 +182,36 @@ fn lose_counter_tracks_seconds_regardless_of_spawn_interval() {
     let maxed_t = maxed_loss_time.expect("maxed start should time out");
     assert!((fresh_t - LOSE_SECONDS).abs() <= 1.25, "fresh={fresh_t}");
     assert!((maxed_t - LOSE_SECONDS).abs() <= 0.55, "maxed={maxed_t}");
+}
+
+#[test]
+fn successful_spawns_recover_and_accelerate_to_min_spawn_time() {
+    let mut start = StartTile {
+        lose_counter: 2.4,
+        ..default()
+    };
+    start.record_success();
+    assert!((start.lose_counter - 1.2).abs() < 1e-5);
+    assert_eq!(start.spawn_timer.duration(), Duration::from_millis(1195));
+    for _ in 1..140 {
+        start.record_success();
+    }
+    assert_eq!(start.spawn_timer.duration(), MIN_SPAWN_TIME);
+    start.record_success();
+    assert_eq!(start.spawn_timer.duration(), MIN_SPAWN_TIME);
+    assert_eq!(start.lose_counter, 0.);
+}
+
+#[test]
+fn time_until_loss_tracks_sub_tick_elapsed_time() {
+    let mut start = StartTile {
+        spawn_timer: Timer::new(MIN_SPAWN_TIME, TimerMode::Repeating),
+        lose_counter: 19.5,
+        ..default()
+    };
+    assert!((start.time_until_loss() - 0.5).abs() < 1e-5);
+    start.spawn_timer.tick(Duration::from_millis(300));
+    assert!((start.time_until_loss() - 0.2).abs() < 1e-5);
+    start.lose_counter = LOSE_SECONDS;
+    assert_eq!(start.time_until_loss(), 0.);
 }

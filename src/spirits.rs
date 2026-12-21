@@ -21,7 +21,9 @@ const BASE_SPIRIT_SPEED: f32 = 200.;
 const SPIRIT_SIZE: f32 = 50.;
 pub const MAX_SPIRITS_IN_TILE: u32 = 3;
 
-pub const INITIAL_SPAWN_TIME: f32 = 1.2;
+pub const INITIAL_SPAWN_TIME: Duration = Duration::from_millis(1200);
+const MIN_SPAWN_TIME: Duration = Duration::from_millis(500);
+const SPAWN_STEP: Duration = Duration::from_millis(5);
 const BASE_END_TIME: f32 = 0.25;
 const LOSE_SECONDS: f32 = 20.;
 
@@ -99,6 +101,30 @@ impl Spirit {
 #[derive(Component)]
 pub struct LoseText;
 
+impl StartTile {
+    fn record_miss(&mut self) {
+        self.lose_counter += self.spawn_timer.duration().as_secs_f32();
+    }
+
+    fn record_success(&mut self) {
+        let period = self.spawn_timer.duration().as_secs_f32();
+        self.lose_counter = (self.lose_counter - period).max(0.);
+        let next = self.spawn_timer.duration().saturating_sub(SPAWN_STEP);
+        self.spawn_timer.set_duration(next.max(MIN_SPAWN_TIME));
+    }
+
+    // Actual seconds remaining until loss if this entrance stays continuously blocked.
+    fn time_until_loss(&self) -> f32 {
+        let remaining = (LOSE_SECONDS - self.lose_counter).max(0.);
+        if remaining <= 0. {
+            return 0.;
+        }
+        let period = self.spawn_timer.duration().as_secs_f32();
+        let ticks_left = (remaining / period).ceil();
+        (ticks_left * period - self.spawn_timer.elapsed_secs()).max(0.)
+    }
+}
+
 // ·······
 // Systems
 // ·······
@@ -123,8 +149,10 @@ fn spawn_spirit(
 ) {
     for (start_pos, mut start_tile, mut start_path) in start.iter_mut() {
         if start_tile.spawn_timer.tick(time.delta()).just_finished() {
-            let period = start_tile.spawn_timer.duration().as_secs_f32();
-            start_tile.lose_counter += period;
+            if !start_tile.completed_once || start_path.count >= 2 {
+                start_tile.record_miss();
+                continue;
+            }
 
             for (layer, grid_size, map_type, trans) in tilemap.iter() {
                 match layer {
@@ -132,18 +160,8 @@ fn spawn_spirit(
                     _ => continue,
                 }
 
-                // Don't spawn entities if the path is not complete
-                if !start_tile.completed_once {
-                    continue;
-                }
-
                 // Calculate the spawn position
                 let pos = tile_to_pos(start_pos, grid_size, map_type, trans);
-
-                // If there is already another entity there, don't spawn
-                if start_path.count >= 2 {
-                    continue;
-                }
                 start_path.count += 1;
 
                 // Spawn the entity at the start of the path
@@ -157,15 +175,7 @@ fn spawn_spirit(
                     },
                     Spirit::new(*start_pos, pos),
                 ));
-                start_tile.lose_counter = (start_tile.lose_counter - 2. * period).max(0.);
-
-                // Reduce timer 0.005 seconds until it is 0.5
-                let duration = start_tile.spawn_timer.duration().as_millis();
-                if duration > 500 {
-                    start_tile
-                        .spawn_timer
-                        .set_duration(Duration::from_millis((duration - 5) as u64));
-                }
+                start_tile.record_success();
             }
         }
     }
@@ -214,7 +224,7 @@ fn check_lose_count(
         };
 
         if let Ok(mut text) = text.get_mut(lose_text.unwrap()) {
-            let remainder = LOSE_SECONDS - start.lose_counter;
+            let remainder = start.time_until_loss();
 
             if remainder <= 5. {
                 if end_timer.0.finished() {
@@ -228,13 +238,12 @@ fn check_lose_count(
                 *color = TileColor(Color::default());
             }
 
-            text.sections[0].value = if remainder <= 3. {
-                "!!!".to_string()
-            } else if remainder > 10. {
-                "".to_string()
+            let label = &mut text.sections[0].value;
+            if start.lose_counter <= 0. || remainder > 10. {
+                label.clear();
             } else {
-                remainder.ceil().to_string()
-            };
+                *label = (remainder.ceil() as u32).max(1).to_string();
+            }
         }
         if start.lose_counter >= LOSE_SECONDS {
             state.set(GameState::End);

@@ -18,6 +18,8 @@ This checkout builds on [eri's Bevy Jam #4 game](https://eerii.itch.io/charon). 
 - Click a river tile to remove it, or drag with the right mouse button to erase several. Entrances and wells are protected.
 - Press **Ctrl+Z** (**Cmd+Z** on macOS) to undo a stroke. The last 32 edits are available. Ghosts, timers and scores keep moving.
 - A well turns pink when its queue is full. Ghosts can use a longer open route and will reconsider their path as you edit the river. Entrances cannot carry traffic from another entrance.
+- After 1,000 souls, wells spawn every 600 souls and entrances every 300 souls after 1,500. River speed and well drain ramp smoothly up to 1.35×, and board expansions grant bonus tiles so you can build bypasses as the pace climbs.
+- Entrances speed up down to 0.5 seconds per ghost. Continuous blockage loses after 20 seconds regardless of spawn speed, and the warning counts down the actual seconds left.
 - Press **Esc** to pause. Choose **Resume** to keep your board and score. Controls can be remapped in Settings.
 
 ### Run locally

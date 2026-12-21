@@ -94,7 +94,7 @@ impl Default for StartTile {
     fn default() -> Self {
         Self {
             completed_once: false,
-            spawn_timer: Timer::from_seconds(INITIAL_SPAWN_TIME, TimerMode::Repeating),
+            spawn_timer: Timer::new(INITIAL_SPAWN_TIME, TimerMode::Repeating),
             lose_counter: 0.,
             lose_text: None,
         }
