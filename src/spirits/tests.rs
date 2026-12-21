@@ -10,14 +10,14 @@ fn river(length: u32, exits: &[u32]) -> (App, Vec<Entity>) {
     let mut storage = TileStorage::empty(size);
     let mut tiles = Vec::new();
     for x in 0..length {
-        let mut entity = app.world.spawn((tile(x), PathTile::default()));
+        let mut entity = app.world_mut().spawn((tile(x), PathTile::default()));
         if exits.contains(&x) {
             entity.insert(EndTile);
         }
         storage.set(&tile(x), entity.id());
         tiles.push(entity.id());
     }
-    app.world.spawn((
+    app.world_mut().spawn((
         TilemapLayer::RiverStix,
         size,
         TilemapGridSize { x: 128., y: 128. },
@@ -34,7 +34,7 @@ fn river(length: u32, exits: &[u32]) -> (App, Vec<Entity>) {
 
 fn ghost(app: &mut App, x: u32) -> Entity {
     let pos = Vec2::new(128. * x as f32, 0.);
-    app.world
+    app.world_mut()
         .spawn((
             Spirit::new(tile(x), pos),
             Transform::from_translation(pos.extend(5.)),
@@ -48,22 +48,24 @@ fn deleting_next_tile_cancels_the_move_then_rebuilding_reopens_it() {
     let spirit = ghost(&mut app, 0);
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(spirit).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
         Some(tile(1))
     );
-    app.world.entity_mut(tiles[1]).remove::<PathTile>();
+    app.world_mut().entity_mut(tiles[1]).remove::<PathTile>();
     app.update();
-    let waiting = app.world.get::<Spirit>(spirit).unwrap();
+    let waiting = app.world_mut().get::<Spirit>(spirit).unwrap();
     assert_eq!(waiting.next_tile, None);
     assert_eq!(waiting.next_pos, Vec2::ZERO);
-    assert_eq!(app.world.get::<PathTile>(tiles[0]).unwrap().count, 1);
-    app.world.entity_mut(tiles[1]).insert(PathTile::default());
+    assert_eq!(app.world_mut().get::<PathTile>(tiles[0]).unwrap().count, 1);
+    app.world_mut()
+        .entity_mut(tiles[1])
+        .insert(PathTile::default());
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(spirit).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
         Some(tile(1))
     );
-    assert_eq!(app.world.get::<PathTile>(tiles[1]).unwrap().count, 1);
+    assert_eq!(app.world_mut().get::<PathTile>(tiles[1]).unwrap().count, 1);
 }
 
 #[test]
@@ -72,10 +74,10 @@ fn full_nearby_exit_does_not_block_a_longer_route() {
     let spirit = ghost(&mut app, 2);
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(spirit).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
         Some(tile(1))
     );
-    app.world
+    app.world_mut()
         .get_mut::<Transform>(spirit)
         .unwrap()
         .translation
@@ -85,7 +87,7 @@ fn full_nearby_exit_does_not_block_a_longer_route() {
     }
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(spirit).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
         Some(tile(2))
     );
 }
@@ -99,18 +101,21 @@ fn reservations_follow_capacity_and_release_when_a_spirit_leaves() {
         arrivals.push(ghost(&mut app, 1));
     }
     app.update();
-    assert_eq!(app.world.get::<Spirit>(waiting).unwrap().next_tile, None);
-    app.world.despawn(arrivals[0]);
+    assert_eq!(
+        app.world_mut().get::<Spirit>(waiting).unwrap().next_tile,
+        None
+    );
+    app.world_mut().despawn(arrivals[0]);
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(waiting).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(waiting).unwrap().next_tile,
         Some(tile(1))
     );
     // No motion between updates. The in-flight ghost must still reserve exactly one slot.
     app.update();
-    assert_eq!(app.world.get::<PathTile>(tiles[0]).unwrap().count, 0);
+    assert_eq!(app.world_mut().get::<PathTile>(tiles[0]).unwrap().count, 0);
     assert_eq!(
-        app.world.get::<PathTile>(tiles[1]).unwrap().count,
+        app.world_mut().get::<PathTile>(tiles[1]).unwrap().count,
         MAX_SPIRITS_IN_TILE
     );
 }
@@ -118,29 +123,54 @@ fn reservations_follow_capacity_and_release_when_a_spirit_leaves() {
 #[test]
 fn a_new_entrance_cannot_be_used_as_a_bridge() {
     let (mut app, tiles) = river(4, &[3]);
-    app.world.entity_mut(tiles[0]).insert(StartTile::default());
+    app.world_mut()
+        .entity_mut(tiles[0])
+        .insert(StartTile::default());
     let spirit = ghost(&mut app, 0);
     app.update();
-    assert!(app.world.get::<StartTile>(tiles[0]).unwrap().completed_once);
-    app.world.entity_mut(tiles[1]).insert(StartTile::default());
+    assert!(
+        app.world_mut()
+            .get::<StartTile>(tiles[0])
+            .unwrap()
+            .completed_once
+    );
+    app.world_mut()
+        .entity_mut(tiles[1])
+        .insert(StartTile::default());
     app.update();
-    assert_eq!(app.world.get::<Spirit>(spirit).unwrap().next_tile, None);
-    assert_eq!(app.world.get::<PathTile>(tiles[0]).unwrap().cost, u32::MAX);
-    assert!(app.world.get::<StartTile>(tiles[1]).unwrap().completed_once);
+    assert_eq!(
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
+        None
+    );
+    assert_eq!(
+        app.world_mut().get::<PathTile>(tiles[0]).unwrap().cost,
+        u32::MAX
+    );
+    assert!(
+        app.world_mut()
+            .get::<StartTile>(tiles[1])
+            .unwrap()
+            .completed_once
+    );
 }
 
 #[test]
 fn a_spirit_can_leave_an_erased_tile_but_cannot_jump_a_gap() {
     let (mut app, tiles) = river(5, &[4]);
-    app.world.entity_mut(tiles[1]).remove::<PathTile>();
-    app.world.entity_mut(tiles[3]).remove::<PathTile>();
+    app.world_mut().entity_mut(tiles[1]).remove::<PathTile>();
+    app.world_mut().entity_mut(tiles[3]).remove::<PathTile>();
     let spirit = ghost(&mut app, 1);
     app.update();
-    assert_eq!(app.world.get::<Spirit>(spirit).unwrap().next_tile, None);
-    app.world.entity_mut(tiles[3]).insert(PathTile::default());
+    assert_eq!(
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
+        None
+    );
+    app.world_mut()
+        .entity_mut(tiles[3])
+        .insert(PathTile::default());
     app.update();
     assert_eq!(
-        app.world.get::<Spirit>(spirit).unwrap().next_tile,
+        app.world_mut().get::<Spirit>(spirit).unwrap().next_tile,
         Some(tile(2))
     );
 }
@@ -240,15 +270,16 @@ fn souls_saved_in_a_minute(frame: f32, flow_score: u32) -> u32 {
     // Keep the board but not the partial schedule that `river` sets up.
     let mut app = {
         let mut sim = App::new();
-        sim.world = std::mem::take(&mut app.world);
+        *sim.world_mut() = std::mem::take(app.world_mut());
         sim
     };
-    app.add_state::<GameState>()
+    app.add_plugins(bevy::state::app::StatesPlugin)
+        .init_state::<GameState>()
         .insert_resource(score)
         .insert_resource(opts)
         .insert_resource(SpiritAssets {
             stix: default(),
-            _phlege: default(),
+            stix_layout: default(),
         })
         .insert_resource(StartAssets {
             bevy_icon: default(),
@@ -258,22 +289,22 @@ fn souls_saved_in_a_minute(frame: f32, flow_score: u32) -> u32 {
         .add_plugins(SpiritPlugin);
     let mut start = StartTile::default();
     start.spawn_timer.set_duration(MIN_SPAWN_TIME);
-    app.world
+    app.world_mut()
         .entity_mut(tiles[0])
         .insert((start, TileColor::default()));
-    app.world
+    app.world_mut()
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Play);
 
     for _ in 0..(60. / frame) as u32 {
-        app.world
+        app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_secs_f32(frame));
         app.update();
     }
     std::fs::remove_file(score_path).unwrap();
     std::fs::remove_file(opts_path).unwrap();
-    app.world.resource::<Persistent<GameScore>>().score - flow_score
+    app.world_mut().resource::<Persistent<GameScore>>().score - flow_score
 }
 
 #[test]

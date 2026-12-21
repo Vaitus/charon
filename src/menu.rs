@@ -12,7 +12,10 @@ use crate::{
     ui::*,
     GameState,
 };
-use bevy::{prelude::*, reflect::Struct, window::WindowFocused};
+use bevy::{
+    ecs::hierarchy::ChildSpawnerCommands, prelude::*, reflect::structs::Struct,
+    ui_widgets::Activate, window::WindowFocused,
+};
 
 // ······
 // Plugin
@@ -22,18 +25,19 @@ pub struct MenuPlugin;
 
 impl Plugin for MenuPlugin {
     fn build(&self, app: &mut App) {
-        app.add_state::<MenuState>()
+        app.init_state::<MenuState>()
             .add_systems(
                 Update,
                 (
-                    (draw_menu, handle_buttons).run_if(in_state(GameState::Menu)),
+                    draw_menu.run_if(in_state(GameState::Menu)),
                     remap_keybind.run_if(in_state(MenuState::Rebinding)),
                     // Escape also cancels name editing. Look at it before the editor does.
                     navigate_back.before(edit_name),
                     pause_unfocused,
                 ),
             )
-            .add_systems(OnExit(GameState::Menu), exit_menu);
+            .add_systems(OnExit(GameState::Menu), exit_menu)
+            .add_observer(press_button);
     }
 }
 
@@ -82,30 +86,29 @@ pub enum MenuButton {
 // Systems
 // ·······
 
-fn handle_buttons(
+fn press_button(
+    press: On<Activate>,
+    buttons: Query<&MenuButton>,
     mut cmd: Commands,
     mut game_state: ResMut<NextState<GameState>>,
     mut menu_state: ResMut<NextState<MenuState>>,
-    buttons: Query<(&Interaction, &MenuButton), Changed<Interaction>>,
     mut keybinds: ResMut<Persistent<Keybinds>>,
 ) {
-    for (inter, button) in &buttons {
-        if *inter != Interaction::Pressed {
-            continue;
+    let Ok(button) = buttons.get(press.entity) else {
+        return;
+    };
+    match button {
+        MenuButton::Play => game_state.set(GameState::Play),
+        MenuButton::EndRun => game_state.set(GameState::End),
+        MenuButton::Go(state) => menu_state.set(*state),
+        MenuButton::RemapKeybind(key) => {
+            menu_state.set(MenuState::Rebinding);
+            cmd.insert_resource(KeyBeingRebound(key.clone()));
         }
-        match button {
-            MenuButton::Play => game_state.set(GameState::Play),
-            MenuButton::EndRun => game_state.set(GameState::End),
-            MenuButton::Go(state) => menu_state.set(*state),
-            MenuButton::RemapKeybind(key) => {
-                menu_state.set(MenuState::Rebinding);
-                cmd.insert_resource(KeyBeingRebound(key.clone()));
-            }
-            MenuButton::ResetKeybinds => {
-                keybinds
-                    .revert_to_default()
-                    .unwrap_or_else(|e| error!("Failed to reset keybinds: {}", e));
-            }
+        MenuButton::ResetKeybinds => {
+            keybinds
+                .revert_to_default()
+                .unwrap_or_else(|e| error!("Failed to reset keybinds: {}", e));
         }
     }
 }
@@ -133,11 +136,15 @@ fn draw_menu(
     {
         return;
     }
-    let Some(mut node) = node.get_single().ok().and_then(|node| cmd.get_entity(node)) else {
+    let Some(mut node) = node
+        .single()
+        .ok()
+        .and_then(|node| cmd.get_entity(node).ok())
+    else {
         return;
     };
 
-    node.despawn_descendants();
+    node.despawn_children();
     node.with_children(|parent| match state.get() {
         MenuState::Main => layout_main(
             parent,
@@ -167,8 +174,12 @@ fn exit_menu(
     mut next_state: ResMut<NextState<MenuState>>,
     node: Query<Entity, With<UiNode>>,
 ) {
-    if let Some(mut entity) = node.get_single().ok().and_then(|node| cmd.get_entity(node)) {
-        entity.despawn_descendants();
+    if let Some(mut entity) = node
+        .single()
+        .ok()
+        .and_then(|node| cmd.get_entity(node).ok())
+    {
+        entity.despawn_children();
     }
     next_state.set(MenuState::Exit);
 }
@@ -181,7 +192,7 @@ fn navigate_back(
     mut next_menu_state: ResMut<NextState<MenuState>>,
     needs_reset: Option<Res<NeedsReset>>,
     edit: Res<NameEdit>,
-    input: Res<Input<Bind>>,
+    input: Res<ButtonInput<Bind>>,
     keybinds: Res<Persistent<Keybinds>>,
 ) {
     if edit.active() || !keybinds.pause.iter().any(|bind| input.just_pressed(*bind)) {
@@ -208,7 +219,7 @@ fn pause_unfocused(
     opts: Res<Persistent<GameOptions>>,
     mut next_game_state: ResMut<NextState<GameState>>,
     mut next_menu_state: ResMut<NextState<MenuState>>,
-    mut focus: EventReader<WindowFocused>,
+    mut focus: MessageReader<WindowFocused>,
 ) {
     let lost = focus.read().fold(false, |_, event| !event.focused);
     if lost && opts.pause_unfocused && *state.get() == GameState::Play {
@@ -222,9 +233,9 @@ fn remap_keybind(
     mut menu_state: ResMut<NextState<MenuState>>,
     rebind_key: Option<Res<KeyBeingRebound>>,
     mut keybinds: ResMut<Persistent<Keybinds>>,
-    keyboard: Res<Input<KeyCode>>,
-    mouse: Res<Input<MouseButton>>,
-    gamepad_buttons: Res<Input<GamepadButton>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    gamepads: Query<&Gamepad>,
 ) {
     let Some(rebind_key) = rebind_key else {
         return;
@@ -236,8 +247,11 @@ fn remap_keybind(
         .find(|button| **button != MouseButton::Left)
     {
         Bind::Mouse(*button)
-    } else if let Some(button) = gamepad_buttons.get_just_pressed().next() {
-        Bind::Gamepad(button.button_type)
+    } else if let Some(button) = gamepads
+        .iter()
+        .find_map(|pad| pad.get_just_pressed().next())
+    {
+        Bind::Gamepad(*button)
     } else {
         return;
     };
@@ -251,7 +265,7 @@ fn remap_keybind(
                 for i in 0..keybinds.field_len() {
                     if let Some(value) = keybinds
                         .field_at_mut(i)
-                        .and_then(|field| field.downcast_mut::<Vec<Bind>>())
+                        .and_then(|field| field.try_downcast_mut::<Vec<Bind>>())
                     {
                         value.retain(|b| b != &bind);
                     }
@@ -260,7 +274,7 @@ fn remap_keybind(
                 // Add the keybind to the field
                 if let Some(value) = keybinds
                     .field_mut(&rebind_key.0)
-                    .and_then(|field| field.downcast_mut::<Vec<Bind>>())
+                    .and_then(|field| field.try_downcast_mut::<Vec<Bind>>())
                 {
                     value.push(bind);
                 }
@@ -276,30 +290,27 @@ fn remap_keybind(
 // Extra
 // ·····
 
-pub fn button_row(parent: &mut ChildBuilder, children: impl FnOnce(&mut ChildBuilder)) {
+pub fn button_row(
+    parent: &mut ChildSpawnerCommands,
+    children: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     parent
-        .spawn((
-            NodeBundle {
-                style: Style {
-                    // Lets the buttons shrink in narrow windows
-                    max_width: Val::Percent(96.),
-                    column_gap: Val::Px(16.),
-                    margin: UiRect::vertical(Val::Px(8.)),
-                    ..default()
-                },
-                ..default()
-            },
-            UI_LAYER,
-        ))
+        .spawn((Node {
+            // Lets the buttons shrink in narrow windows
+            max_width: Val::Percent(96.),
+            column_gap: Val::Px(16.),
+            margin: UiRect::vertical(Val::Px(8.)),
+            ..default()
+        },))
         .with_children(children);
 }
 
-fn back_button(parent: &mut ChildBuilder, style: &UIStyle) {
-    UIButton::new(style, "Back", Some(MenuButton::Go(MenuState::Main))).add(parent);
+fn back_button(parent: &mut ChildSpawnerCommands, style: &UIStyle) {
+    UIButton::new(style, "Back", MenuButton::Go(MenuState::Main)).add(parent);
 }
 
 fn layout_main(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     style: &UIStyle,
     best_score: u32,
     background: &Handle<Image>,
@@ -307,17 +318,13 @@ fn layout_main(
 ) {
     // Background image
     parent.spawn((
-        ImageBundle {
-            image: background.clone().into(),
-            style: Style {
-                width: Val::Percent(100.),
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.),
-                ..default()
-            },
+        Node {
+            width: Val::Percent(100.),
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.),
             ..default()
         },
-        UI_LAYER,
+        ImageNode::new(background.clone()),
     ));
 
     UIText::simple(style, "Entities' repose")
@@ -329,34 +336,31 @@ fn layout_main(
 
     button_row(parent, |row| {
         let play = if paused { "Resume" } else { "Play" };
-        UIButton::new(style, play, Some(MenuButton::Play)).add(row);
+        UIButton::new(style, play, MenuButton::Play).add(row);
         for (label, state) in [
             ("Leaderboard", MenuState::Leaderboard),
             ("Settings", MenuState::Sound),
         ] {
-            UIButton::new(style, label, Some(MenuButton::Go(state))).add(row);
+            UIButton::new(style, label, MenuButton::Go(state)).add(row);
         }
         if paused {
-            UIButton::new(
-                style,
-                "End run",
-                Some(MenuButton::Go(MenuState::ConfirmEnd)),
-            )
-            .add(row);
+            UIButton::new(style, "End run", MenuButton::Go(MenuState::ConfirmEnd)).add(row);
         }
     });
 
     // Keep the text above the boat. The image scales with the width, and so do margins.
-    parent.spawn(NodeBundle {
-        style: Style {
-            margin: UiRect::bottom(Val::Percent(43.)),
-            ..default()
-        },
+    parent.spawn(Node {
+        margin: UiRect::bottom(Val::Percent(43.)),
         ..default()
     });
 }
 
-fn layout_confirm_end(parent: &mut ChildBuilder, style: &UIStyle, score: u32, altered: bool) {
+fn layout_confirm_end(
+    parent: &mut ChildSpawnerCommands,
+    style: &UIStyle,
+    score: u32,
+    altered: bool,
+) {
     UIText::simple(style, "End this run?")
         .with_title()
         .add(parent);
@@ -367,13 +371,13 @@ fn layout_confirm_end(parent: &mut ChildBuilder, style: &UIStyle, score: u32, al
     };
     UIText::simple(style, &message).add(parent);
     button_row(parent, |row| {
-        UIButton::new(style, "Keep playing", Some(MenuButton::Play)).add(row);
-        UIButton::new(style, "End run", Some(MenuButton::EndRun)).add(row);
+        UIButton::new(style, "Keep playing", MenuButton::Play).add(row);
+        UIButton::new(style, "End run", MenuButton::EndRun).add(row);
     });
 }
 
 fn layout_settings(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     style: &UIStyle,
     opts: &GameOptions,
     keybinds: &Keybinds,
@@ -382,7 +386,7 @@ fn layout_settings(
     UIText::simple(style, "Settings").with_title().add(parent);
     button_row(parent, |row| {
         for (label, tab) in SETTINGS_TABS {
-            UIButton::new(style, label, Some(MenuButton::Go(tab)))
+            UIButton::new(style, label, MenuButton::Go(tab))
                 .with_width(Val::Px(128.))
                 .with_colors(ButtonColors::new(&opts.color, tab == current))
                 .add(row);
@@ -391,19 +395,13 @@ fn layout_settings(
 
     // A fixed height keeps the tabs in place when switching between them.
     parent
-        .spawn((
-            NodeBundle {
-                style: Style {
-                    min_height: Val::Px(270.),
-                    flex_direction: FlexDirection::Column,
-                    align_items: AlignItems::Center,
-                    row_gap: Val::Px(12.),
-                    ..default()
-                },
-                ..default()
-            },
-            UI_LAYER,
-        ))
+        .spawn((Node {
+            min_height: Val::Px(270.),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: Val::Px(12.),
+            ..default()
+        },))
         .with_children(|page| match current {
             MenuState::Sound => layout_sound(page, style, opts),
             MenuState::Game => layout_game(page, style, opts),
@@ -424,10 +422,9 @@ fn keybind_label(name: &str) -> &str {
     }
 }
 
-fn layout_keybinds(parent: &mut ChildBuilder, style: &UIStyle, keybinds: &Keybinds) {
-    for (i, value) in keybinds.iter_fields().enumerate() {
-        let name = keybinds.name_at(i).unwrap();
-        let Some(value) = value.downcast_ref::<Vec<Bind>>() else {
+fn layout_keybinds(parent: &mut ChildSpawnerCommands, style: &UIStyle, keybinds: &Keybinds) {
+    for (name, value) in keybinds.iter_fields() {
+        let Some(value) = value.try_downcast_ref::<Vec<Bind>>() else {
             continue;
         };
         let keys = if value.is_empty() {
@@ -440,24 +437,20 @@ fn layout_keybinds(parent: &mut ChildBuilder, style: &UIStyle, keybinds: &Keybin
                 .join(", ")
         };
         UIOption::new(style, keybind_label(name)).add(parent, |row| {
-            UIButton::new(
-                style,
-                &keys,
-                Some(MenuButton::RemapKeybind(name.to_string())),
-            )
-            .with_width(Val::Px(280.))
-            .with_font_scale(0.85)
-            .add(row);
+            UIButton::new(style, &keys, MenuButton::RemapKeybind(name.to_string()))
+                .with_width(Val::Px(280.))
+                .with_font_scale(0.85)
+                .add(row);
         });
     }
-    UIButton::new(style, "Reset controls", Some(MenuButton::ResetKeybinds)).add(parent);
+    UIButton::new(style, "Reset controls", MenuButton::ResetKeybinds).add(parent);
 }
 
-fn layout_rebinding(parent: &mut ChildBuilder, style: &UIStyle, key: &str) {
+fn layout_rebinding(parent: &mut ChildSpawnerCommands, style: &UIStyle, key: &str) {
     UIText::simple(
         style,
         &format!("Press a key or button for \"{}\"", keybind_label(key)),
     )
     .add(parent);
-    UIButton::new(style, "Cancel", Some(MenuButton::Go(MenuState::Keybinds))).add(parent);
+    UIButton::new(style, "Cancel", MenuButton::Go(MenuState::Keybinds)).add(parent);
 }

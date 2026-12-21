@@ -5,7 +5,7 @@ use crate::{
     ui::*,
     GameState,
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, ui_widgets::Activate};
 use bevy_persistent::Persistent;
 
 // ······
@@ -16,13 +16,9 @@ pub struct EndScreenPlugin;
 
 impl Plugin for EndScreenPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            OnEnter(GameState::End),
-            // `LastRun` is inserted with a command, so it needs a flush first.
-            (apply_deferred, init_end_screen).chain().after(record_run),
-        )
-        .add_systems(Update, handle_buttons.run_if(in_state(GameState::End)))
-        .add_systems(OnExit(GameState::End), exit_end_screen);
+        app.add_systems(OnEnter(GameState::End), init_end_screen.after(record_run))
+            .add_observer(press_button)
+            .add_systems(OnExit(GameState::End), exit_end_screen);
     }
 }
 
@@ -48,7 +44,11 @@ fn init_end_screen(
     run: Res<LastRun>,
     node: Query<Entity, With<UiNode>>,
 ) {
-    let Some(mut node) = node.get_single().ok().and_then(|node| cmd.get_entity(node)) else {
+    let Some(mut node) = node
+        .single()
+        .ok()
+        .and_then(|node| cmd.get_entity(node).ok())
+    else {
         return;
     };
     node.with_children(|parent| {
@@ -73,34 +73,35 @@ fn init_end_screen(
                 ("Leaderboard", EndButton::Menu(MenuState::Leaderboard)),
                 ("Main menu", EndButton::Menu(MenuState::Main)),
             ] {
-                UIButton::new(&style, label, Some(button)).add(row);
+                UIButton::new(&style, label, button).add(row);
             }
         });
     });
 }
 
-fn handle_buttons(
+fn press_button(
+    press: On<Activate>,
+    buttons: Query<&EndButton>,
     mut menu_state: ResMut<NextState<MenuState>>,
     mut game_state: ResMut<NextState<GameState>>,
-    buttons: Query<(&Interaction, &EndButton), Changed<Interaction>>,
 ) {
-    for (inter, button) in &buttons {
-        if *inter != Interaction::Pressed {
-            continue;
+    match buttons.get(press.entity) {
+        Ok(EndButton::PlayAgain) => game_state.set(GameState::Play),
+        Ok(EndButton::Menu(state)) => {
+            menu_state.set(*state);
+            game_state.set(GameState::Menu);
         }
-        match button {
-            EndButton::PlayAgain => game_state.set(GameState::Play),
-            EndButton::Menu(state) => {
-                menu_state.set(*state);
-                game_state.set(GameState::Menu);
-            }
-        }
+        Err(_) => {}
     }
 }
 
 fn exit_end_screen(mut cmd: Commands, node: Query<Entity, With<UiNode>>) {
-    if let Some(mut entity) = node.get_single().ok().and_then(|node| cmd.get_entity(node)) {
-        entity.despawn_descendants();
+    if let Some(mut entity) = node
+        .single()
+        .ok()
+        .and_then(|node| cmd.get_entity(node).ok())
+    {
+        entity.despawn_children();
     }
 }
 

@@ -111,7 +111,7 @@ impl RiverEditor {
     fn update(
         &mut self,
         pos: Option<TilePos>,
-        input: &Input<Bind>,
+        input: &ButtonInput<Bind>,
         keys: &Keybinds,
         undo: bool,
         mut set: impl FnMut(TilePos, bool) -> bool,
@@ -168,8 +168,9 @@ pub(crate) fn edit_river(
     selected: Res<SelectedPos>,
     tilemap: Query<(&TilemapLayer, &TileStorage)>,
     mut tiles: Query<&mut TileVisible, (Without<StartTile>, Without<EndTile>)>,
-    input: Res<Input<Bind>>,
-    keyboard: Res<Input<KeyCode>>,
+    input: Res<ButtonInput<Bind>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
+    keys: Res<ButtonInput<Key>>,
     keybinds: Res<Persistent<Keybinds>>,
     mut available: ResMut<TilesAvailable>,
     mut editor: ResMut<RiverEditor>,
@@ -180,7 +181,8 @@ pub(crate) fn edit_river(
     else {
         return;
     };
-    let undo = keyboard.just_pressed(KeyCode::Z)
+    // The letter depends on the keyboard layout
+    let undo = keys.just_pressed(Key::Character("z".into()))
         && keyboard.any_pressed([
             KeyCode::ControlLeft,
             KeyCode::ControlRight,
@@ -221,7 +223,7 @@ mod tests {
     #[derive(Default)]
     struct Board {
         editor: RiverEditor,
-        input: Input<Bind>,
+        input: ButtonInput<Bind>,
         cells: HashSet<TilePos>,
         budget: usize,
     }

@@ -27,7 +27,7 @@ const MIN_SPAWN_TIME: Duration = Duration::from_millis(500);
 const SPAWN_STEP: Duration = Duration::from_millis(5);
 const BASE_END_TIME: f32 = 0.25;
 const LOSE_SECONDS: f32 = 20.;
-const WARNING_COLOR: Color = Color::rgb(1.0, 0.2, 0.5);
+const WARNING_COLOR: Color = Color::linear_rgb(1.0, 0.2, 0.5);
 
 // ······
 // Plugin
@@ -137,7 +137,7 @@ fn reset_spirits(
     mut spirits: Query<Entity, Or<(With<Spirit>, With<LoseText>)>>,
 ) {
     for entity in spirits.iter_mut() {
-        cmd.entity(entity).despawn_recursive();
+        cmd.entity(entity).despawn();
     }
     *end_timer = EndTimer::default();
 }
@@ -168,13 +168,14 @@ fn spawn_spirit(
 
                 // Spawn the entity at the start of the path
                 cmd.spawn((
-                    SpriteSheetBundle {
-                        sprite: TextureAtlasSprite::new((rand::random::<usize>() % 3) * 2),
-                        texture_atlas: spirit_assets.stix.clone(),
-                        transform: Transform::from_translation(pos.extend(5.))
-                            .with_scale(Vec3::splat(0.75)),
-                        ..default()
-                    },
+                    Sprite::from_atlas_image(
+                        spirit_assets.stix.clone(),
+                        TextureAtlas {
+                            layout: spirit_assets.stix_layout.clone(),
+                            index: (rand::random::<usize>() % 3) * 2,
+                        },
+                    ),
+                    Transform::from_translation(pos.extend(5.)).with_scale(Vec3::splat(0.75)),
                     Spirit::new(*start_pos, pos),
                 ));
                 start_tile.record_success();
@@ -190,7 +191,7 @@ fn check_lose_count(
     end_timer: Res<EndTimer>,
     opts: Res<Persistent<GameOptions>>,
     mut start: Query<(&TilePos, &mut TileColor, &mut StartTile)>,
-    mut text: Query<&mut Text, With<LoseText>>,
+    mut text: Query<&mut Text2d, With<LoseText>>,
     tilemap: Query<(&TilemapLayer, &TilemapGridSize, &TilemapType, &Transform)>,
 ) {
     for (pos, mut color, mut start) in start.iter_mut() {
@@ -206,18 +207,10 @@ fn check_lose_count(
                 let pos = tile_to_pos(pos, grid_size, map_type, trans);
                 start.lose_text = Some(
                     cmd.spawn((
-                        Text2dBundle {
-                            text: Text::from_section(
-                                "",
-                                TextStyle {
-                                    font: assets.font.clone(),
-                                    font_size: 48.,
-                                    color: Color::rgb(0.9, 0.4, 0.6),
-                                },
-                            ),
-                            transform: Transform::from_translation(pos.extend(10.)),
-                            ..default()
-                        },
+                        Text2d::default(),
+                        TextFont::from_font_size(48.).with_font(assets.font.clone()),
+                        TextColor(Color::srgb(0.9, 0.4, 0.6)),
+                        Transform::from_translation(pos.extend(10.)),
                         LoseText,
                     ))
                     .id(),
@@ -232,7 +225,7 @@ fn check_lose_count(
             if remainder <= 5. {
                 if opts.reduce_flashing {
                     *color = TileColor(WARNING_COLOR);
-                } else if end_timer.0.finished() {
+                } else if end_timer.0.is_finished() {
                     *color = TileColor(if color.0 == Color::default() {
                         WARNING_COLOR
                     } else {
@@ -243,7 +236,7 @@ fn check_lose_count(
                 *color = TileColor(Color::default());
             }
 
-            let label = &mut text.sections[0].value;
+            let label = &mut text.0;
             if start.lose_counter <= 0. || remainder > 10. {
                 label.clear();
             } else {
@@ -417,7 +410,7 @@ fn next_tile_spirit(
                 }
             } else if !has_neighbour && !paths.contains(current) {
                 // The player erased the river under this spirit and all exits from it.
-                cmd.entity(entity).despawn_recursive();
+                cmd.entity(entity).despawn();
             }
         }
     }
@@ -441,7 +434,7 @@ fn clear_end_count(
     for (mut end, end_pos) in end.iter_mut() {
         for (entity, spirit) in spirits.iter() {
             if spirit.curr_tile == *end_pos {
-                cmd.get_entity(entity).unwrap().despawn_recursive();
+                cmd.get_entity(entity).unwrap().despawn();
                 end.count = end.count.saturating_sub(1);
                 score.score += 1;
                 break;
@@ -465,7 +458,7 @@ fn move_spirit(
     mut spirits: Query<(&mut Spirit, &Transform)>,
 ) {
     let speed = BASE_SPIRIT_SPEED * flow_scale(score.map_or(0, |s| s.score));
-    let alpha = frame_lerp(0.1, time.delta_seconds());
+    let alpha = frame_lerp(0.1, time.delta_secs());
     for (mut spirit, trans) in spirits.iter_mut() {
         // Move towards next tile
         let delta = spirit.next_pos - trans.translation.xy();
@@ -482,7 +475,7 @@ fn spirit_collision(
     mut spirits: Query<(&mut Spirit, &Transform)>,
 ) {
     let speed = BASE_SPIRIT_SPEED * flow_scale(score.map_or(0, |s| s.score));
-    let dt = time.delta_seconds();
+    let dt = time.delta_secs();
     let mut iter = spirits.iter_combinations_mut();
     while let Some([(mut sa, ta), (mut sb, tb)]) = iter.fetch_next() {
         let delta = ta.translation.xy() - tb.translation.xy();
@@ -502,24 +495,23 @@ fn spirit_collision(
 fn integrate(mut spirits: Query<(&Spirit, &mut Transform)>, time: Res<Time>) {
     for (spirit, mut trans) in spirits.iter_mut() {
         // Ondulating motion
-        let offset = (time.elapsed_seconds() * 1.5).sin() * 0.05;
+        let offset = (time.elapsed_secs() * 1.5).sin() * 0.05;
         let cross = spirit.vel.perp();
 
         // Update position
-        trans.translation += (spirit.vel + cross * offset).extend(0.) * time.delta_seconds();
+        trans.translation += (spirit.vel + cross * offset).extend(0.) * time.delta_secs();
     }
 }
 
-fn animate_spirit(time: Res<Time>, mut spirits: Query<(&mut Spirit, &mut TextureAtlasSprite)>) {
-    for (mut spirit, mut tex) in spirits.iter_mut() {
+fn animate_spirit(time: Res<Time>, mut spirits: Query<(&mut Spirit, &mut Sprite)>) {
+    for (mut spirit, mut sprite) in spirits.iter_mut() {
         if !spirit.animate_timer.tick(time.delta()).just_finished() {
             continue;
         }
-        tex.index = if tex.index % 2 == 0 {
-            tex.index + 1
-        } else {
-            tex.index - 1
-        };
+        if let Some(atlas) = &mut sprite.texture_atlas {
+            // The two frames of a spirit are next to each other
+            atlas.index ^= 1;
+        }
     }
 }
 

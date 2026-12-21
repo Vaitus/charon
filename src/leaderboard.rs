@@ -9,8 +9,14 @@
 #![allow(clippy::type_complexity)]
 
 use bevy::{
-    input::{keyboard::KeyboardInput, ButtonState},
+    ecs::hierarchy::ChildSpawnerCommands,
+    input::{
+        keyboard::{Key, KeyboardInput},
+        ButtonState,
+    },
+    picking::hover::Hovered,
     prelude::*,
+    ui_widgets::Activate,
 };
 use bevy_persistent::Persistent;
 use serde::{Deserialize, Serialize};
@@ -44,7 +50,8 @@ impl Plugin for LeaderboardPlugin {
                     (edit_name, show_name).chain(),
                 ),
             )
-            .add_systems(OnEnter(GameState::End), record_run.before(reset_score));
+            .add_systems(OnEnter(GameState::End), record_run.before(reset_score))
+            .add_observer(press_name);
     }
 }
 
@@ -141,7 +148,7 @@ pub struct NameField;
 // ·······
 
 fn tick_run(time: Res<Time>, mut clock: ResMut<RunClock>) {
-    clock.0 += time.delta_seconds();
+    clock.0 += time.delta_secs();
 }
 
 pub(crate) fn record_run(
@@ -168,56 +175,54 @@ pub(crate) fn record_run(
     clock.0 = 0.;
 }
 
+fn press_name(
+    press: On<Activate>,
+    fields: Query<(), With<NameField>>,
+    opts: Res<Persistent<GameOptions>>,
+    mut edit: ResMut<NameEdit>,
+) {
+    if fields.contains(press.entity) && !edit.active() {
+        edit.0 = Some(opts.player_name.clone());
+    }
+}
+
 pub(crate) fn edit_name(
     mut edit: ResMut<NameEdit>,
     mut opts: ResMut<Persistent<GameOptions>>,
     mut board: ResMut<Persistent<Leaderboard>>,
     state: Res<State<GameState>>,
     last_run: Option<Res<LastRun>>,
-    fields: Query<&Interaction, With<NameField>>,
-    mouse: Res<Input<MouseButton>>,
-    mut chars: EventReader<ReceivedCharacter>,
-    mut keys: EventReader<KeyboardInput>,
+    fields: Query<&Hovered, With<NameField>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    mut keys: MessageReader<KeyboardInput>,
 ) {
-    let pressed = fields.iter().any(|inter| *inter == Interaction::Pressed);
-    if edit.0.is_none() {
-        chars.clear();
+    if !edit.active() {
         keys.clear();
-        if pressed {
-            edit.0 = Some(opts.player_name.clone());
-        }
         return;
     }
 
     // Clicking elsewhere or leaving the screen keeps the name. Only Escape discards it.
-    let mut done = fields.is_empty() || (mouse.just_pressed(MouseButton::Left) && !pressed);
-    if let Some(name) = edit.0.as_mut() {
-        let mut typed: Vec<char> = chars.read().map(|event| event.char).collect();
-        // Read events instead of `Input` so that holding the key repeats.
-        for event in keys.read() {
-            if event.state != ButtonState::Pressed {
-                continue;
-            }
-            match event.key_code {
-                Some(KeyCode::Back) => {
-                    name.pop();
-                }
-                Some(KeyCode::Return | KeyCode::NumpadEnter) => {
-                    // In browsers winit 0.28 reports this key as the first letter of "Enter".
-                    if cfg!(target_arch = "wasm32") && typed.last() == Some(&'E') {
-                        typed.pop();
-                    }
-                    done = true;
-                }
-                Some(KeyCode::Escape) => {
-                    edit.0 = None;
-                    return;
-                }
-                _ => {}
-            }
+    let hovered = fields.iter().any(Hovered::get);
+    let mut done = fields.is_empty() || (mouse.just_pressed(MouseButton::Left) && !hovered);
+    // Read events instead of `ButtonInput` so that holding a key repeats.
+    for event in keys.read() {
+        if event.state != ButtonState::Pressed {
+            continue;
         }
-        for c in typed {
-            push_char(name, c);
+        match event.logical_key {
+            Key::Escape => {
+                edit.0 = None;
+                return;
+            }
+            Key::Enter => done = true,
+            Key::Backspace => {
+                edit.0.as_mut().and_then(String::pop);
+            }
+            _ => {
+                if let (Some(name), Some(text)) = (edit.0.as_mut(), &event.text) {
+                    text.chars().for_each(|c| push_char(name, c));
+                }
+            }
         }
     }
     if !done {
@@ -255,7 +260,7 @@ fn show_name(
     }
     for child in fields.iter().flatten() {
         if let Ok(mut text) = text.get_mut(*child) {
-            text.sections[0].value = match &edit.0 {
+            text.0 = match &edit.0 {
                 Some(name) => format!("{name}|"),
                 None => name_label(&opts.player_name),
             };
@@ -287,16 +292,16 @@ pub fn format_time(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-pub fn layout_name_field(parent: &mut ChildBuilder, style: &UIStyle, name: &str) {
+pub fn layout_name_field(parent: &mut ChildSpawnerCommands, style: &UIStyle, name: &str) {
     UIOption::new(style, "Your name").add(parent, |row| {
-        UIButton::new(style, &name_label(name), Some(NameField))
+        UIButton::new(style, &name_label(name), NameField)
             .with_width(Val::Px(220.))
             .add(row);
     });
 }
 
 pub fn layout_leaderboard(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     style: &UIStyle,
     board: &Leaderboard,
     last_run: Option<&LastRun>,
@@ -311,18 +316,12 @@ pub fn layout_leaderboard(
     UIText::simple(style, "Best runs on this device").add(parent);
 
     parent
-        .spawn((
-            NodeBundle {
-                style: Style {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.),
-                    margin: UiRect::vertical(Val::Px(8.)),
-                    ..default()
-                },
-                ..default()
-            },
-            UI_LAYER,
-        ))
+        .spawn((Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(4.),
+            margin: UiRect::vertical(Val::Px(8.)),
+            ..default()
+        },))
         .with_children(|table| {
             for (i, run) in board.runs.iter().enumerate() {
                 let latest = last_run.is_some_and(|last| last.id == run.id);
@@ -338,18 +337,12 @@ pub fn layout_leaderboard(
                 };
                 table
                     .spawn((
-                        NodeBundle {
-                            style: Style {
-                                width: Val::Px(480.),
-                                padding: UiRect::axes(Val::Px(12.), Val::Px(3.)),
-                                ..default()
-                            },
-                            background_color: VIOLET
-                                .with_a(if latest { 0.55 } else { 0.15 })
-                                .into(),
+                        Node {
+                            width: Val::Px(480.),
+                            padding: UiRect::axes(Val::Px(12.), Val::Px(3.)),
                             ..default()
                         },
-                        UI_LAYER,
+                        BackgroundColor(VIOLET.with_alpha(if latest { 0.55 } else { 0.15 })),
                     ))
                     .with_children(|row| {
                         for (text, width) in [
@@ -359,7 +352,7 @@ pub fn layout_leaderboard(
                             (time, 80.),
                         ] {
                             UIText::simple(style, &text)
-                                .with_style(Style {
+                                .with_node(Node {
                                     width: Val::Px(width),
                                     ..default()
                                 })

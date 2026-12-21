@@ -6,7 +6,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::{
-    ui::{UIStyle, UiNode, UI_LAYER},
+    ui::{UIStyle, UiNode},
     GameState,
 };
 
@@ -63,30 +63,35 @@ struct SpeedLabel;
 // ·······
 
 fn init_label(mut cmd: Commands, style: Res<UIStyle>, node: Query<Entity, With<UiNode>>) {
-    let Some(mut node) = node.get_single().ok().and_then(|node| cmd.get_entity(node)) else {
+    let Some(mut node) = node
+        .single()
+        .ok()
+        .and_then(|node| cmd.get_entity(node).ok())
+    else {
         return;
     };
     node.with_children(|parent| {
         parent.spawn((
-            TextBundle::from_section("", style.text.clone()).with_style(Style {
+            Text::default(),
+            style.text.bundle(),
+            Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(8.),
                 ..default()
-            }),
+            },
             SpeedLabel,
-            UI_LAYER,
         ));
     });
 }
 
 fn exit_label(mut cmd: Commands, label: Query<Entity, With<SpeedLabel>>) {
     for entity in &label {
-        cmd.entity(entity).despawn_recursive();
+        cmd.entity(entity).despawn();
     }
 }
 
 fn change_speed(
-    keyboard: Res<Input<KeyCode>>,
+    keyboard: Res<ButtonInput<KeyCode>>,
     mut time: ResMut<Time<Virtual>>,
     mut altered: ResMut<RunAltered>,
 ) {
@@ -120,8 +125,8 @@ fn show_speed(
             ""
         };
         let value = format!("Speed {}x  ( , . ){saved}", time.relative_speed());
-        if text.sections[0].value != value {
-            text.sections[0].value = value;
+        if text.0 != value {
+            text.0 = value;
         }
     }
 }
@@ -182,22 +187,22 @@ mod tests {
     fn a_run_stays_altered_after_returning_to_normal_speed() {
         let mut app = App::new();
         app.init_resource::<Time<Virtual>>()
-            .init_resource::<Input<KeyCode>>()
+            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<RunAltered>()
             .add_systems(Update, change_speed);
         app.update();
-        assert!(!app.world.resource::<RunAltered>().0);
+        assert!(!app.world_mut().resource::<RunAltered>().0);
 
         for (key, speed) in [(KeyCode::Period, 2.), (KeyCode::Comma, 1.)] {
-            let mut keys = app.world.resource_mut::<Input<KeyCode>>();
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.reset_all();
             keys.press(key);
             app.update();
             assert_eq!(
-                app.world.resource::<Time<Virtual>>().relative_speed(),
+                app.world_mut().resource::<Time<Virtual>>().relative_speed(),
                 speed
             );
-            assert!(app.world.resource::<RunAltered>().0);
+            assert!(app.world_mut().resource::<RunAltered>().0);
         }
     }
 }

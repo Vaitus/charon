@@ -4,23 +4,27 @@ use charon::{GamePlugin, INITIAL_RESOLUTION};
 
 fn main() {
     App::new()
-        .insert_resource(AssetMetaCheck::Never)
         .add_plugins((
             EmbeddedAssetPlugin {
                 mode: PluginMode::ReplaceDefault,
             },
-            DefaultPlugins.set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "Charon".to_string(),
-                    resolution: INITIAL_RESOLUTION.into(),
-                    resizable: true,
-                    fit_canvas_to_parent: true,
-                    canvas: Some("#bevy".to_string()),
-                    prevent_default_event_handling: false,
+            DefaultPlugins
+                .set(AssetPlugin {
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                })
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Charon".to_string(),
+                        resolution: INITIAL_RESOLUTION.into(),
+                        resizable: true,
+                        fit_canvas_to_parent: true,
+                        canvas: Some("#bevy".to_string()),
+                        prevent_default_event_handling: false,
+                        ..default()
+                    }),
                     ..default()
                 }),
-                ..default()
-            }),
             GamePlugin,
         ))
         // Run

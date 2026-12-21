@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
-use bevy::{prelude::*, render::view::RenderLayers, window::WindowResized};
+use bevy::{prelude::*, render::view::Msaa, window::WindowResized};
 use bevy_ecs_tilemap::prelude::*;
 use bevy_persistent::Persistent;
 use rand::Rng;
@@ -109,11 +109,7 @@ pub struct TutorialText;
 
 fn init_game(mut cmd: Commands, mut cam: Query<&mut Camera, With<GameCam>>) {
     if cam.iter().count() == 0 {
-        cmd.spawn((
-            Camera2dBundle::default(),
-            RenderLayers::layer(0),
-            GameCam::default(),
-        ));
+        cmd.spawn((Camera2d, Msaa::Off, GameCam::default()));
     }
 
     for mut cam in cam.iter_mut() {
@@ -136,7 +132,7 @@ pub(crate) fn reset_score(
     hints: Query<Entity, With<TutorialText>>,
 ) {
     for hint in &hints {
-        cmd.entity(hint).despawn_recursive();
+        cmd.entity(hint).despawn();
     }
     let altered = altered.is_some_and(|altered| altered.0);
     score
@@ -186,7 +182,7 @@ fn spawn_start_end(
 
     if score.score >= 1 {
         for entity in tutorial.iter() {
-            cmd.entity(entity).despawn_recursive();
+            cmd.entity(entity).despawn();
         }
     }
 
@@ -199,13 +195,13 @@ fn spawn_start_end(
 
     // Grow on the first entrance and every fourth entrance thereafter (up to MAP_SIZE).
     let next_start_count = count.start + usize::from(is_start);
-    if is_start && (next_start_count + 3) % 4 == 0 && level_size.0.x < MAP_SIZE.x {
+    if is_start && (next_start_count + 3).is_multiple_of(4) && level_size.0.x < MAP_SIZE.x {
         level_size.0.x += 2;
         level_size.0.y += 2;
         if next_start_count > 1 {
             available.0 += 4;
         }
-        if let Ok(mut cam) = cam.get_single_mut() {
+        if let Ok(mut cam) = cam.single_mut() {
             cam.target_zoom += 0.3;
         }
     }
@@ -237,7 +233,7 @@ fn spawn_start_end(
                         y: offset.y + size.y / 2,
                     })
                 } else {
-                    get_spawn_pos(&offset, &size, &occupied, &is_river)
+                    get_spawn_pos(&offset, &size, &occupied, is_river)
                 }
             } else if next_index <= 1 {
                 Some(TilePos {
@@ -245,7 +241,7 @@ fn spawn_start_end(
                     y: offset.y + size.y / 2,
                 })
             } else {
-                get_spawn_pos(&offset, &size, &occupied, &is_river)
+                get_spawn_pos(&offset, &size, &occupied, is_river)
             }
         };
 
@@ -265,41 +261,26 @@ fn spawn_start_end(
                             let world_pos = (tile_to_pos(&pos, grid_size, map_type, trans)
                                 + Vec2::new(0., 96.))
                             .extend(10.);
-                            let style = TextStyle {
-                                font: assets.font.clone(),
-                                font_size: 32.,
-                                color: Color::rgb(0.9, 0.9, 0.7),
+                            let hint = |text: &str| {
+                                (
+                                    Text2d::new(text),
+                                    TextFont::from_font_size(32.).with_font(assets.font.clone()),
+                                    TextColor(Color::srgb(0.9, 0.9, 0.7)),
+                                    Transform::from_translation(world_pos),
+                                    TutorialText,
+                                )
                             };
 
                             if is_start {
                                 cmd.entity(entity)
                                     .insert((StartTile::default(), PathTile::default()));
-
                                 if count.start == 1 {
-                                    cmd.spawn((
-                                        Text2dBundle {
-                                            text: Text::from_section(
-                                                "Draw from here",
-                                                style.clone(),
-                                            ),
-                                            transform: Transform::from_translation(world_pos),
-                                            ..default()
-                                        },
-                                        TutorialText,
-                                    ));
+                                    cmd.spawn(hint("Draw from here"));
                                 }
                             } else {
                                 cmd.entity(entity).insert((EndTile, PathTile::default()));
-
                                 if count.end == 1 {
-                                    cmd.spawn((
-                                        Text2dBundle {
-                                            text: Text::from_section("to here", style),
-                                            transform: Transform::from_translation(world_pos),
-                                            ..default()
-                                        },
-                                        TutorialText,
-                                    ));
+                                    cmd.spawn(hint("to here"));
                                 }
                             }
                             if let Ok(mut visible) = visible.get_mut(entity) {
@@ -338,9 +319,8 @@ fn spawn_start_end(
 
 fn zoom_camera(
     editor: Res<RiverEditor>,
-    mut cam: Query<(&mut OrthographicProjection, &GameCam)>,
-    mut win: Query<&mut Window>,
-    mut on_resize: EventReader<WindowResized>,
+    mut cam: Query<(&mut Projection, &GameCam)>,
+    mut on_resize: MessageReader<WindowResized>,
     mut base_scale: Local<f32>,
 ) {
     if *base_scale == 0. {
@@ -348,18 +328,17 @@ fn zoom_camera(
     }
 
     for e in on_resize.read() {
-        *base_scale = (INITIAL_RESOLUTION.x / e.width) * 0.9;
-        if let Ok(mut win) = win.get_single_mut() {
-            win.resolution.set(e.width, e.height);
-        }
+        *base_scale = (INITIAL_RESOLUTION.x as f32 / e.width) * 0.9;
     }
 
     // Keep the grid under the cursor still until the player finishes a stroke.
     if editor.active() {
         return;
     }
-    if let Ok((mut proj, cam)) = cam.get_single_mut() {
-        proj.scale = lerp(proj.scale, *base_scale + cam.target_zoom, 0.01);
+    if let Ok((mut proj, cam)) = cam.single_mut() {
+        if let Projection::Orthographic(proj) = proj.as_mut() {
+            proj.scale = lerp(proj.scale, *base_scale + cam.target_zoom, 0.01);
+        }
     }
 }
 

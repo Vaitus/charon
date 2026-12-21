@@ -68,7 +68,7 @@ impl Default for FontSize {
     }
 }
 
-#[derive(Serialize, Deserialize, Reflect, Clone, Copy, PartialEq)]
+#[derive(Reflect, Clone, Copy, PartialEq)]
 pub struct ColorPalette {
     pub light: Color,
     pub mid: Color,
@@ -78,9 +78,9 @@ pub struct ColorPalette {
 impl Default for ColorPalette {
     fn default() -> Self {
         Self {
-            light: Color::rgb(225.0 / 255.0, 224.0 / 255.0, 160.0 / 255.0),
-            mid: Color::rgb(175.0 / 255.0, 224.0 / 255.0, 150.0 / 255.0),
-            dark: Color::rgb(18.0 / 255.0, 13.0 / 255.0, 26.0 / 255.0),
+            light: Color::srgb(225.0 / 255.0, 224.0 / 255.0, 160.0 / 255.0),
+            mid: Color::srgb(175.0 / 255.0, 224.0 / 255.0, 150.0 / 255.0),
+            dark: Color::srgb(18.0 / 255.0, 13.0 / 255.0, 26.0 / 255.0),
         }
     }
 }
@@ -98,6 +98,8 @@ pub struct GameOptions {
     pub pause_unfocused: bool,
     pub reduce_flashing: bool,
     pub font_size: FontSize,
+    // Not saved, since nothing changes it and Bevy's color format differs between versions.
+    #[serde(skip)]
     pub color: ColorPalette,
 }
 
@@ -132,7 +134,7 @@ pub struct Keybinds {
 impl Keybinds {
     pub fn all(&self) -> Vec<&Bind> {
         self.iter_fields()
-            .filter_map(|f| f.downcast_ref::<Vec<Bind>>())
+            .filter_map(|(_, f)| f.try_downcast_ref::<Vec<Bind>>())
             .flatten()
             .collect()
     }
@@ -143,21 +145,21 @@ fn default_erase() -> Vec<Bind> {
 }
 
 fn default_mute() -> Vec<Bind> {
-    vec![Bind::Key(KeyCode::M)]
+    vec![Bind::Key(KeyCode::KeyM)]
 }
 
 impl Default for Keybinds {
     fn default() -> Self {
         Self {
             interact: vec![
-                Bind::Key(KeyCode::E),
+                Bind::Key(KeyCode::KeyE),
                 Bind::Mouse(MouseButton::Left),
-                Bind::Gamepad(GamepadButtonType::East),
+                Bind::Gamepad(GamepadButton::East),
             ],
             erase: default_erase(),
             pause: vec![
                 Bind::Key(KeyCode::Escape),
-                Bind::Gamepad(GamepadButtonType::Start),
+                Bind::Gamepad(GamepadButton::Start),
             ],
             mute: default_mute(),
         }
@@ -253,7 +255,9 @@ mod tests {
 
     #[test]
     fn options_and_keybinds_from_older_versions_keep_their_values() {
-        let old = "[font_size]\ntitle = 56.0\ntext = 28.0\nbutton_text = 22.0\n";
+        // Bevy 0.12 stored colors in a format that this version can't read.
+        let old = "[font_size]\ntitle = 56.0\ntext = 28.0\nbutton_text = 22.0\n\n\
+            [color.light.Rgba]\nred = 0.88\ngreen = 0.87\nblue = 0.62\nalpha = 1.0\n";
         let opts: GameOptions = StorageFormat::Toml
             .deserialize("options", old.as_bytes())
             .unwrap();
@@ -265,8 +269,28 @@ mod tests {
         let keys: Keybinds = StorageFormat::Toml
             .deserialize("keybinds", old.as_bytes())
             .unwrap();
-        assert_eq!(keys.interact, vec![Bind::Key(KeyCode::Q)]);
-        assert_eq!(keys.mute, vec![Bind::Key(KeyCode::M)]);
+        assert_eq!(keys.interact, vec![Bind::Key(KeyCode::KeyQ)]);
+        assert_eq!(keys.mute, vec![Bind::Key(KeyCode::KeyM)]);
+
+        // Key names from Bevy 0.12, and current ones after saving again
+        let names = [
+            ("A", KeyCode::KeyA),
+            ("Key7", KeyCode::Digit7),
+            ("Return", KeyCode::Enter),
+            ("Up", KeyCode::ArrowUp),
+            ("Space", KeyCode::Space),
+            ("F5", KeyCode::F5),
+            ("KeyA", KeyCode::KeyA),
+            ("Digit7", KeyCode::Digit7),
+        ];
+        for (name, key) in names {
+            let text = format!("[[interact]]\nKey = \"{name}\"\n\n[[pause]]\nMouse = \"Left\"\n");
+            let keys: Keybinds = StorageFormat::Toml
+                .deserialize("keybinds", text.as_bytes())
+                .unwrap();
+            assert_eq!(keys.interact, vec![Bind::Key(key)]);
+            assert_eq!(round_trip(keys).interact, vec![Bind::Key(key)]);
+        }
     }
 
     #[test]

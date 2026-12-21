@@ -50,13 +50,13 @@ source code at: <https://github.com/eerii/charon>
 
 ### using
 
-- [bevy](https://github.com/bevyengine/bevy) game engine v0.12 (MIT, Apache 2.0)
+- [bevy](https://github.com/bevyengine/bevy) game engine v0.20 (MIT, Apache 2.0)
 
 - [bevy_asset_loader](https://github.com/NiklasEi/bevy_asset_loader) and [bevy_embedded_assets](https://github.com/vleue/bevy_embedded_assets) for assets (MIT, Apache 2.0)
 
 - [bevy_kira_audio](https://github.com/NiklasEi/bevy_kira_audio) for audio (MIT, Apache 2.0)
 
-- [bevy_ecs_tilemap](https://github.com/StarArawn/bevy_ecs_tilemap) (0.12 branch) for the tile system (MIT, Apache 2.0)
+- [bevy_ecs_tilemap](https://github.com/StarArawn/bevy_ecs_tilemap) for the tile system (MIT, Apache 2.0)
 
 - [bevy_persistent](https://github.com/umut-sahin/bevy-persistent) for saving options and scores (MIT, Apache 2.0)
 

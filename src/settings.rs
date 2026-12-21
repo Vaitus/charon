@@ -1,8 +1,10 @@
 #![allow(clippy::type_complexity)]
 
 use bevy::{
+    ecs::hierarchy::ChildSpawnerCommands,
     prelude::*,
-    ui::{FocusPolicy, RelativeCursorPosition},
+    ui::{Pressed, RelativeCursorPosition},
+    ui_widgets::{Activate, Button},
 };
 
 use crate::{
@@ -27,11 +29,13 @@ impl Plugin for SettingsPlugin {
         app.add_systems(
             Update,
             (
-                (press_toggle, press_text_size, drag_slider),
-                (show_toggles, show_sliders).run_if(resource_changed::<Persistent<GameOptions>>()),
+                drag_slider,
+                (show_toggles, show_sliders).run_if(resource_changed::<Persistent<GameOptions>>),
             )
                 .chain(),
-        );
+        )
+        .add_observer(press_toggle)
+        .add_observer(press_text_size);
     }
 }
 
@@ -104,22 +108,22 @@ struct TextSize;
 // ·······
 
 fn press_toggle(
+    press: On<Activate>,
+    buttons: Query<&Toggle>,
     mut opts: ResMut<Persistent<GameOptions>>,
-    buttons: Query<(&Interaction, &Toggle), Changed<Interaction>>,
 ) {
-    for (inter, toggle) in &buttons {
-        if *inter == Interaction::Pressed {
-            opts.update(|opts| toggle.flip(opts))
-                .unwrap_or_else(|e| error!("Failed to save options: {}", e));
-        }
+    if let Ok(toggle) = buttons.get(press.entity) {
+        opts.update(|opts| toggle.flip(opts))
+            .unwrap_or_else(|e| error!("Failed to save options: {}", e));
     }
 }
 
 fn press_text_size(
+    press: On<Activate>,
+    buttons: Query<(), With<TextSize>>,
     mut opts: ResMut<Persistent<GameOptions>>,
-    buttons: Query<&Interaction, (With<TextSize>, Changed<Interaction>)>,
 ) {
-    if buttons.iter().any(|inter| *inter == Interaction::Pressed) {
+    if buttons.contains(press.entity) {
         opts.update(|opts| opts.font_size = opts.font_size.next())
             .unwrap_or_else(|e| error!("Failed to save options: {}", e));
     }
@@ -127,13 +131,14 @@ fn press_text_size(
 
 fn drag_slider(
     mut opts: ResMut<Persistent<GameOptions>>,
-    sliders: Query<(&Interaction, &RelativeCursorPosition, &Slider)>,
+    sliders: Query<(&RelativeCursorPosition, &Slider), With<Pressed>>,
 ) {
-    for (inter, cursor, slider) in &sliders {
-        let Some(pos) = cursor.normalized.filter(|_| *inter == Interaction::Pressed) else {
+    for (cursor, slider) in &sliders {
+        let Some(pos) = cursor.normalized else {
             continue;
         };
-        let value = snap(pos.x);
+        let value = snap(pos.x + 0.5);
+        // The cursor position is relative to the center of the slider.
         // Saving on every frame of a drag would be wasteful.
         if (value - slider.get(&opts)).abs() < SLIDER_STEP / 2. {
             continue;
@@ -153,7 +158,7 @@ fn show_toggles(
         *colors = ButtonColors::new(&opts.color, on);
         for child in children {
             if let Ok(mut text) = text.get_mut(*child) {
-                text.sections[0].value = on_off(on).to_string();
+                text.0 = on_off(on).to_string();
             }
         }
     }
@@ -161,14 +166,14 @@ fn show_toggles(
 
 fn show_sliders(
     opts: Res<Persistent<GameOptions>>,
-    mut fills: Query<(&SliderFill, &mut Style)>,
+    mut fills: Query<(&SliderFill, &mut Node)>,
     mut labels: Query<(&SliderText, &mut Text)>,
 ) {
-    for (fill, mut style) in &mut fills {
-        style.width = Val::Percent(fill.0.get(&opts) * 100.);
+    for (fill, mut node) in &mut fills {
+        node.width = Val::Percent(fill.0.get(&opts) * 100.);
     }
     for (label, mut text) in &mut labels {
-        text.sections[0].value = percent(label.0.get(&opts));
+        text.0 = percent(label.0.get(&opts));
     }
 }
 
@@ -195,7 +200,7 @@ fn on_off(on: bool) -> &'static str {
 }
 
 fn toggle_row(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     style: &UIStyle,
     opts: &GameOptions,
     label: &str,
@@ -203,7 +208,7 @@ fn toggle_row(
 ) {
     let on = toggle.get(opts);
     UIOption::new(style, label).add(parent, |row| {
-        UIButton::new(style, on_off(on), Some(toggle))
+        UIButton::new(style, on_off(on), toggle)
             .with_width(Val::Px(88.))
             .with_colors(ButtonColors::new(&opts.color, on))
             .add(row);
@@ -211,7 +216,7 @@ fn toggle_row(
 }
 
 fn slider_row(
-    parent: &mut ChildBuilder,
+    parent: &mut ChildSpawnerCommands,
     style: &UIStyle,
     opts: &GameOptions,
     label: &str,
@@ -222,48 +227,41 @@ fn slider_row(
     UIOption::new(style, label).add(parent, |row| {
         UIText::new(style, &percent(value), Some(SliderText(slider))).add(row);
         row.spawn((
-            ButtonBundle {
-                style: Style {
-                    width: WIDGET_WIDTH,
-                    height: Val::Px(28.),
-                    margin: UiRect::vertical(Val::Px(6.)),
-                    border: UiRect::all(Val::Px(3.)),
-                    ..default()
-                },
-                background_color: mix(dark, light, 0.15).into(),
-                border_color: light.into(),
+            Button,
+            Node {
+                width: WIDGET_WIDTH,
+                height: Val::Px(28.),
+                margin: UiRect::vertical(Val::Px(6.)),
+                border: UiRect::all(Val::Px(3.)),
+                border_radius: BorderRadius::all(Val::Px(8.)),
                 ..default()
             },
+            BackgroundColor(mix(dark, light, 0.15)),
+            BorderColor::all(light),
             RelativeCursorPosition::default(),
             slider,
-            UI_LAYER,
         ))
         .with_children(|track| {
             track.spawn((
-                NodeBundle {
-                    style: Style {
-                        width: Val::Percent(value * 100.),
-                        height: Val::Percent(100.),
-                        ..default()
-                    },
-                    background_color: mid.into(),
-                    focus_policy: FocusPolicy::Pass,
+                Node {
+                    width: Val::Percent(value * 100.),
+                    height: Val::Percent(100.),
                     ..default()
                 },
+                BackgroundColor(mid),
                 SliderFill(slider),
-                UI_LAYER,
             ));
         });
     });
 }
 
-pub fn layout_sound(parent: &mut ChildBuilder, style: &UIStyle, opts: &GameOptions) {
+pub fn layout_sound(parent: &mut ChildSpawnerCommands, style: &UIStyle, opts: &GameOptions) {
     toggle_row(parent, style, opts, "Sound", Toggle::Sound);
     slider_row(parent, style, opts, "Music", Slider::Music);
     slider_row(parent, style, opts, "Effects", Slider::Effects);
 }
 
-pub fn layout_game(parent: &mut ChildBuilder, style: &UIStyle, opts: &GameOptions) {
+pub fn layout_game(parent: &mut ChildSpawnerCommands, style: &UIStyle, opts: &GameOptions) {
     layout_name_field(parent, style, &opts.player_name);
     toggle_row(
         parent,
@@ -275,9 +273,9 @@ pub fn layout_game(parent: &mut ChildBuilder, style: &UIStyle, opts: &GameOption
     toggle_row(parent, style, opts, "Control hints", Toggle::ShowHints);
 }
 
-pub fn layout_display(parent: &mut ChildBuilder, style: &UIStyle, opts: &GameOptions) {
+pub fn layout_display(parent: &mut ChildSpawnerCommands, style: &UIStyle, opts: &GameOptions) {
     UIOption::new(style, "Text size").add(parent, |row| {
-        UIButton::new(style, opts.font_size.label(), Some(TextSize))
+        UIButton::new(style, opts.font_size.label(), TextSize)
             .with_width(Val::Px(120.))
             .add(row);
     });

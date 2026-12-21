@@ -16,10 +16,10 @@ mod only_in_debug {
     use crate::{load::StartAssets, ui::*, GameState};
     use bevy::{
         diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin},
-        ecs::schedule::ScheduleLabel,
         prelude::*,
     };
-    use bevy_inspector_egui::quick::WorldInspectorPlugin;
+    #[cfg(not(target_arch = "wasm32"))]
+    use bevy_inspector_egui::{bevy_egui::EguiPlugin, quick::WorldInspectorPlugin};
 
     // ······
     // Plugin
@@ -27,19 +27,19 @@ mod only_in_debug {
 
     impl Plugin for super::DebugPlugin {
         fn build(&self, app: &mut App) {
+            #[cfg(not(target_arch = "wasm32"))]
             app.add_plugins((
-                FrameTimeDiagnosticsPlugin,
-                WorldInspectorPlugin::default().run_if(
-                    resource_exists::<DebugState>()
-                        .and_then(|state: Res<DebugState>| state.inspector),
-                ),
-            ))
-            .init_resource::<DebugState>()
-            .add_systems(OnEnter(GameState::Play), init_fps)
-            .add_systems(
-                Update,
-                (update_fps, handle_keys).run_if(in_state(GameState::Play)),
-            );
+                EguiPlugin::default(),
+                WorldInspectorPlugin::default().run_if(|state: Res<DebugState>| state.inspector),
+            ));
+
+            app.add_plugins(FrameTimeDiagnosticsPlugin::default())
+                .init_resource::<DebugState>()
+                .add_systems(OnEnter(GameState::Play), init_fps)
+                .add_systems(
+                    Update,
+                    (update_fps, handle_keys).run_if(in_state(GameState::Play)),
+                );
         }
     }
 
@@ -51,9 +51,6 @@ mod only_in_debug {
     struct DebugState {
         inspector: bool,
     }
-
-    #[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-    struct ScheduleDebugGroup;
 
     // ··········
     // Components
@@ -76,26 +73,20 @@ mod only_in_debug {
             return;
         }
 
-        if let Ok(node) = node.get_single() {
-            if let Some(mut entity) = cmd.get_entity(node) {
+        if let Ok(node) = node.single() {
+            if let Ok(mut entity) = cmd.get_entity(node) {
                 entity.with_children(|parent| {
                     parent.spawn((
-                        TextBundle::from_section(
-                            "",
-                            TextStyle {
-                                font: assets.font.clone(),
-                                font_size: 16.0,
-                                color: Color::WHITE,
-                            },
-                        )
-                        .with_style(Style {
+                        Text::default(),
+                        TextFont::from_font_size(16.).with_font(assets.font.clone()),
+                        TextColor(Color::WHITE),
+                        Node {
                             position_type: PositionType::Absolute,
                             right: Val::Px(5.0),
                             bottom: Val::Px(5.0),
                             ..default()
-                        }),
+                        },
                         FpsText,
-                        UI_LAYER,
                     ));
                 });
             }
@@ -104,16 +95,16 @@ mod only_in_debug {
 
     fn update_fps(diagnostics: Res<DiagnosticsStore>, mut text: Query<&mut Text, With<FpsText>>) {
         for mut t in &mut text {
-            if let Some(fps) = diagnostics.get(FrameTimeDiagnosticsPlugin::FPS) {
+            if let Some(fps) = diagnostics.get(&FrameTimeDiagnosticsPlugin::FPS) {
                 if let Some(value) = fps.smoothed() {
-                    t.sections[0].value = format!("FPS {value:.0}");
+                    t.0 = format!("FPS {value:.0}");
                 }
             }
         }
     }
 
-    fn handle_keys(mut state: ResMut<DebugState>, keyboard: Res<Input<KeyCode>>) {
-        if keyboard.just_pressed(KeyCode::I) {
+    fn handle_keys(mut state: ResMut<DebugState>, keyboard: Res<ButtonInput<KeyCode>>) {
+        if keyboard.just_pressed(KeyCode::KeyI) {
             state.inspector = !state.inspector;
         }
     }
@@ -125,54 +116,26 @@ mod only_in_debug {
     // Save the scheduling graphs for system stages (disabled for wasm)
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save_schedule(app: &mut App) {
-        use std::path::Path;
+        use bevy_mod_debugdump::{schedule_graph::Settings, schedule_graph_dot};
 
-        let graph_dir = Path::new(".data").join("graphs");
-        if !graph_dir.exists() {
-            std::fs::create_dir_all(&graph_dir).expect("Failed to create graph directory");
+        let labels: Vec<_> = app
+            .world()
+            .resource::<Schedules>()
+            .iter()
+            .map(|(_, schedule)| schedule.label())
+            .collect();
+        for label in labels {
+            let settings = Settings {
+                collapse_single_system_sets: true,
+                ..default()
+            };
+            let dot = schedule_graph_dot(app, label, &settings);
+            save_dot(dot, format!("{label:?}"));
         }
-
-        // Render graph
-        {
-            use bevy_mod_debugdump::*;
-            let dot = render_graph_dot(app, &render_graph::Settings::default());
-            save_dot(dot, "RenderGraph".to_string());
-        }
-
-        // Schedule graphs
-        app.world
-            .resource_scope::<Schedules, _>(|world, mut schedules| {
-                use bevy_mod_debugdump::schedule_graph::*;
-
-                let ignored_ambiguities = schedules.ignored_scheduling_ambiguities.clone();
-                for (label, schedule) in schedules.iter_mut() {
-                    schedule.graph_mut().initialize(world);
-                    schedule
-                        .graph_mut()
-                        .build_schedule(
-                            world.components(),
-                            ScheduleDebugGroup.intern(),
-                            &ignored_ambiguities,
-                        )
-                        .unwrap();
-
-                    let settings = Settings {
-                        collapse_single_system_sets: true,
-                        ..default()
-                    };
-                    let dot = schedule_graph_dot(schedule, world, &settings);
-                    save_dot(dot, schedule_label(label));
-                }
-            });
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn save_schedule(_: &mut App) {}
-
-    #[allow(dead_code)]
-    fn schedule_label(schedule: &dyn ScheduleLabel) -> String {
-        format!("{:?}", schedule)
-    }
 
     #[allow(dead_code)]
     fn save_dot(dot: String, name: String) {

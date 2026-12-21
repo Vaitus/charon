@@ -16,7 +16,7 @@ mod ui;
 
 use bevy::prelude::*;
 
-pub const INITIAL_RESOLUTION: Vec2 = Vec2::new(1080., 720.);
+pub const INITIAL_RESOLUTION: UVec2 = UVec2::new(1080, 720);
 
 // Game state
 #[derive(States, Debug, Default, Clone, Eq, PartialEq, Hash)]
@@ -33,7 +33,7 @@ pub struct GamePlugin;
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
-        app.add_state::<GameState>().add_plugins((
+        app.init_state::<GameState>().add_plugins((
             load::LoadPlugin,
             ui::UIPlugin,
             menu::MenuPlugin,

@@ -9,14 +9,14 @@ use crate::{
     tilemap::{EndTile, StartTile, TilesAvailable},
     GameState,
 };
-use bevy::prelude::*;
+use bevy::{prelude::*, ui::Pressed};
 use bevy_kira_audio::{prelude::AudioPlugin as KiraAudioPlugin, prelude::*};
 use bevy_persistent::Persistent;
 use rand::Rng;
 
 // Loudness with the slider at 100%.
-const MUSIC_VOLUME: f64 = 0.2;
-const EFFECTS_VOLUME: f64 = 0.2;
+const MUSIC_VOLUME: f32 = 0.2;
+const EFFECTS_VOLUME: f32 = 0.2;
 const MUSIC_FADE: Duration = Duration::from_millis(400);
 const WARNING_SECONDS: f32 = 5.;
 
@@ -35,7 +35,7 @@ impl Plugin for AudioPlugin {
                 Update,
                 (
                     toggle_mute.before(edit_name),
-                    update_music.run_if(resource_exists::<GameAssets>()),
+                    update_music.run_if(resource_exists::<GameAssets>),
                 ),
             )
             .add_systems(
@@ -57,7 +57,7 @@ impl Plugin for AudioPlugin {
 #[derive(Resource, Default)]
 struct Music {
     instance: Option<Handle<AudioInstance>>,
-    volume: f64,
+    volume: f32,
 }
 
 #[derive(Resource)]
@@ -77,7 +77,7 @@ struct Effects {
 fn toggle_mute(
     mut opts: ResMut<Persistent<GameOptions>>,
     keys: Res<Persistent<Keybinds>>,
-    input: Res<Input<Bind>>,
+    input: Res<ButtonInput<Bind>>,
     menu: Res<State<MenuState>>,
     edit: Res<NameEdit>,
 ) {
@@ -112,7 +112,7 @@ fn update_music(
                 audio
                     .play(assets.music.clone())
                     .looped()
-                    .with_volume(volume)
+                    .with_volume(decibels(volume))
                     .handle(),
             );
         }
@@ -123,7 +123,11 @@ fn update_music(
     let Some(playback) = instances.get(&handle).map(|inst| inst.state()) else {
         return;
     };
-    let pause = !wanted && matches!(playback, PlaybackState::Playing { .. });
+    let pause = !wanted
+        && matches!(
+            playback,
+            PlaybackState::Playing { .. } | PlaybackState::Resuming { .. }
+        );
     let resume = wanted
         && matches!(
             playback,
@@ -132,7 +136,7 @@ fn update_music(
     if !pause && !resume && volume == music.volume {
         return;
     }
-    if let Some(inst) = instances.get_mut(&handle) {
+    if let Some(mut inst) = instances.get_mut(&handle) {
         if pause {
             inst.pause(AudioTween::linear(MUSIC_FADE));
         }
@@ -140,7 +144,10 @@ fn update_music(
             inst.resume(AudioTween::linear(MUSIC_FADE));
         }
         if volume != music.volume {
-            inst.set_volume(volume, AudioTween::linear(Duration::from_millis(80)));
+            inst.set_decibels(
+                decibels(volume),
+                AudioTween::linear(Duration::from_millis(80)),
+            );
             music.volume = volume;
         }
     }
@@ -174,9 +181,9 @@ fn click_effects(
     audio: Res<Audio>,
     effects: Res<Effects>,
     opts: Res<Persistent<GameOptions>>,
-    buttons: Query<&Interaction, (With<Button>, Changed<Interaction>)>,
+    pressed: Query<(), Added<Pressed>>,
 ) {
-    if buttons.iter().any(|inter| *inter == Interaction::Pressed) {
+    if !pressed.is_empty() {
         play(&audio, &effects.click, &opts, 1.);
     }
 }
@@ -245,19 +252,28 @@ fn end_effects(audio: Res<Audio>, effects: Res<Effects>, opts: Res<Persistent<Ga
 // Extra
 // ·····
 
-fn music_volume(opts: &GameOptions) -> f64 {
+fn music_volume(opts: &GameOptions) -> f32 {
     if opts.muted {
         0.
     } else {
-        MUSIC_VOLUME * opts.music_volume as f64
+        MUSIC_VOLUME * opts.music_volume
     }
 }
 
-fn effects_volume(opts: &GameOptions) -> f64 {
+fn effects_volume(opts: &GameOptions) -> f32 {
     if opts.muted {
         0.
     } else {
-        EFFECTS_VOLUME * opts.effects_volume as f64
+        EFFECTS_VOLUME * opts.effects_volume
+    }
+}
+
+/// Kira measures volume in decibels, where zero loudness needs its own value.
+fn decibels(amplitude: f32) -> Decibels {
+    if amplitude > 0. {
+        Decibels(20. * amplitude.log10())
+    } else {
+        Decibels::SILENCE
     }
 }
 
@@ -266,7 +282,7 @@ fn play(audio: &Audio, source: &Handle<AudioSource>, opts: &GameOptions, pitch: 
     if volume > 0. {
         audio
             .play(source.clone())
-            .with_volume(volume)
+            .with_volume(decibels(volume))
             .with_playback_rate(pitch);
     }
 }
@@ -303,6 +319,7 @@ fn synthesize(notes: &[Note]) -> StaticSoundData {
             .map(Frame::from_mono)
             .collect::<Arc<[Frame]>>(),
         settings: default(),
+        slice: None,
     }
 }
 
@@ -317,6 +334,8 @@ mod tests {
         opts.muted = true;
         assert_eq!((music_volume(&opts), effects_volume(&opts)), (0., 0.));
         assert_eq!(opts.music_volume, 0.5);
+        assert_eq!(decibels(0.), Decibels::SILENCE);
+        assert!((decibels(0.1).as_amplitude() - 0.1).abs() < 1e-4);
     }
 
     #[test]

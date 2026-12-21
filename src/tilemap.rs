@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use bevy::prelude::*;
+use bevy::{input::keyboard::Key, picking::hover::Hovered, prelude::*};
 use bevy_ecs_tilemap::{helpers::square_grid::neighbors::SquareDirection, prelude::*};
 use bevy_persistent::Persistent;
 
@@ -22,6 +22,8 @@ pub(crate) use editor::{edit_river, RiverEditor};
 pub const MAP_SIZE: TilemapSize = TilemapSize { x: 24, y: 19 };
 const TILE_SIZE: TilemapTileSize = TilemapTileSize { x: 128., y: 128. };
 const GRID_SIZE: TilemapGridSize = TilemapGridSize { x: 127.5, y: 127.5 };
+// The origin of a map is the middle of its bottom left tile
+const ANCHOR: TilemapAnchor = TilemapAnchor::None;
 const INITIAL_TILES: u32 = 9;
 
 // ······
@@ -37,7 +39,7 @@ impl Plugin for TilePlugin {
             .add_plugins(TilemapPlugin)
             .add_systems(
                 OnEnter(GameState::Play),
-                init_tilemap.run_if(resource_added::<NeedsReset>()),
+                init_tilemap.run_if(resource_added::<NeedsReset>),
             )
             .add_systems(
                 Update,
@@ -48,7 +50,7 @@ impl Plugin for TilePlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    autotile.run_if(resource_exists_and_changed::<TilesAvailable>()),
+                    autotile.run_if(resource_exists_and_changed::<TilesAvailable>),
                     highlight_tile,
                 )
                     .chain()
@@ -181,7 +183,13 @@ fn init_tilemap(mut cmd: Commands, tile_assets: Res<TilemapAssets>) {
                 map_type,
                 storage,
                 texture: TilemapTexture::Single(tile_assets.stix.clone()),
-                transform: get_tilemap_center_transform(&MAP_SIZE, &GRID_SIZE, &map_type, i as f32),
+                anchor: ANCHOR,
+                // Center the map in the world
+                transform: Transform::from_xyz(
+                    -((MAP_SIZE.x - 1) as f32) * GRID_SIZE.x / 2.,
+                    -((MAP_SIZE.y - 1) as f32) * GRID_SIZE.y / 2.,
+                    i as f32,
+                ),
                 ..default()
             },
             layer,
@@ -200,7 +208,7 @@ fn reset_tilemap(
     tiles: Query<Entity, Or<(With<TilemapSize>, With<TilePos>, With<TileStorage>)>>,
 ) {
     for entity in tiles.iter() {
-        if let Some(mut entity) = cmd.get_entity(entity) {
+        if let Ok(mut entity) = cmd.get_entity(entity) {
             entity.despawn();
         }
     }
@@ -219,21 +227,21 @@ fn select_tile(
         &TilemapType,
         &Transform,
     )>,
-    ui_interactions: Query<&Interaction, With<Button>>,
+    buttons: Query<&Hovered>,
 ) {
     selected.0 = None;
-    if ui_interactions.iter().any(|i| *i != Interaction::None) {
+    if buttons.iter().any(Hovered::get) {
         return;
     }
-    let Ok((camera_transform, camera)) = camera.get_single() else {
+    let Ok((camera_transform, camera)) = camera.single() else {
         return;
     };
     let Some(mouse) = window
-        .get_single()
+        .single()
         .ok()
         .filter(|window| window.focused)
         .and_then(Window::cursor_position)
-        .and_then(|pos| camera.viewport_to_world_2d(camera_transform, pos))
+        .and_then(|pos| camera.viewport_to_world_2d(camera_transform, pos).ok())
     else {
         return;
     };
@@ -273,7 +281,7 @@ fn highlight_tile(
             if sel_pos == *pos && path.is_none() && foreground.is_none() {
                 *tex = TileTextureIndex(1);
                 *color = if editor.erasing() || available.0 == 0 {
-                    TileColor(Color::rgb(1., 0.48, 0.62))
+                    TileColor(Color::linear_rgb(1., 0.48, 0.62))
                 } else {
                     TileColor::default()
                 };
@@ -282,7 +290,7 @@ fn highlight_tile(
         }
 
         if !tile_in_level(pos, &level_size) {
-            *color = TileColor(Color::rgb(0.2, 0.1, 0.35));
+            *color = TileColor(Color::linear_rgb(0.2, 0.1, 0.35));
             continue;
         }
 
@@ -301,7 +309,7 @@ fn highlight_tile(
                 ForegroundTile::End => {
                     *tex = TileTextureIndex(11);
                     if full_exits.contains(pos) {
-                        *color = TileColor(Color::rgb(1.0, 0.4, 0.6));
+                        *color = TileColor(Color::linear_rgb(1.0, 0.4, 0.6));
                     }
                 }
             }
@@ -313,7 +321,7 @@ fn highlight_tile(
                 PathShape::None if end => TileTextureIndex(0),
                 // An isolated river still costs a tile. Make it visible until connected.
                 PathShape::None => {
-                    *color = TileColor(Color::rgb(0.35, 1., 0.65));
+                    *color = TileColor(Color::linear_rgb(0.35, 1., 0.65));
                     TileTextureIndex(1)
                 }
                 PathShape::End => TileTextureIndex(4),
@@ -456,8 +464,15 @@ pub fn pos_to_tile(
     trans: &Transform,
 ) -> Option<TilePos> {
     let pos = Vec4::new(pos.x, pos.y, 0., 1.);
-    let pos_in_map = trans.compute_matrix().inverse() * pos;
-    TilePos::from_world_pos(&pos_in_map.xy(), map_size, grid_size, map_type)
+    let pos_in_map = trans.to_matrix().inverse() * pos;
+    TilePos::from_world_pos(
+        &pos_in_map.xy(),
+        map_size,
+        grid_size,
+        &TILE_SIZE,
+        map_type,
+        &ANCHOR,
+    )
 }
 
 pub fn tile_to_pos(
@@ -467,10 +482,10 @@ pub fn tile_to_pos(
     trans: &Transform,
 ) -> Vec2 {
     let pos = tile
-        .center_in_world(grid_size, map_type)
+        .center_in_world(&MAP_SIZE, grid_size, &TILE_SIZE, map_type, &ANCHOR)
         .extend(0.)
         .extend(1.);
-    let pos_in_map = trans.compute_matrix() * pos;
+    let pos_in_map = trans.to_matrix() * pos;
     pos_in_map.xy()
 }
 
@@ -552,7 +567,9 @@ mod tests {
     };
 
     fn enter(app: &mut App, state: GameState) {
-        app.world.resource_mut::<NextState<GameState>>().set(state);
+        app.world_mut()
+            .resource_mut::<NextState<GameState>>()
+            .set(state);
         app.update();
         app.update();
     }
@@ -582,8 +599,9 @@ mod tests {
             .build()
             .unwrap();
         let mut app = App::new();
-        app.add_state::<GameState>()
-            .add_event::<bevy::window::WindowResized>()
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<GameState>()
+            .add_message::<bevy::window::WindowResized>()
             .insert_resource(score)
             .insert_resource(StartAssets {
                 bevy_icon: default(),
@@ -593,41 +611,57 @@ mod tests {
             .insert_resource(NeedsReset)
             .add_systems(
                 OnEnter(GameState::Play),
-                init_tilemap.run_if(resource_added::<NeedsReset>()),
+                init_tilemap.run_if(resource_added::<NeedsReset>),
             )
             .add_systems(OnEnter(GameState::End), reset_tilemap)
             .add_plugins(CharonPlugin);
 
         enter(&mut app, GameState::Menu);
         enter(&mut app, GameState::Play);
-        assert_fresh_board(&mut app.world);
+        assert_fresh_board(app.world_mut());
         let start = app
-            .world
+            .world_mut()
             .query_filtered::<Entity, With<StartTile>>()
-            .single(&app.world);
-        app.world.resource_mut::<Persistent<GameScore>>().score = 4;
-        app.world.resource_mut::<TilesAvailable>().0 = 3;
+            .single(app.world())
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<Persistent<GameScore>>()
+            .score = 4;
+        app.world_mut().resource_mut::<TilesAvailable>().0 = 3;
         app.update();
         enter(&mut app, GameState::Menu);
         enter(&mut app, GameState::Play);
-        assert!(app.world.get::<StartTile>(start).is_some());
-        assert_eq!(app.world.resource::<Persistent<GameScore>>().score, 4);
-        assert_eq!(app.world.resource::<TilesAvailable>().0, 3);
+        assert!(app.world_mut().get::<StartTile>(start).is_some());
+        assert_eq!(app.world_mut().resource::<Persistent<GameScore>>().score, 4);
+        assert_eq!(app.world_mut().resource::<TilesAvailable>().0, 3);
 
         // Replay after both a scored run and a zero-score run.
         for _ in 0..2 {
             enter(&mut app, GameState::End);
             enter(&mut app, GameState::Menu);
             enter(&mut app, GameState::Play);
-            assert_fresh_board(&mut app.world);
-            assert_eq!(app.world.resource::<Persistent<GameScore>>().best_score, 4);
+            assert_fresh_board(app.world_mut());
+            assert_eq!(
+                app.world_mut()
+                    .resource::<Persistent<GameScore>>()
+                    .best_score,
+                4
+            );
         }
         // The next score milestone still adds exactly one entrance on a replay.
-        app.world.resource_mut::<Persistent<GameScore>>().score = 5;
+        app.world_mut()
+            .resource_mut::<Persistent<GameScore>>()
+            .score = 5;
         app.update();
         app.update();
-        assert_eq!(app.world.query::<&StartTile>().iter(&app.world).count(), 2);
-        assert_eq!(app.world.resource::<TilesAvailable>().0, 17);
+        assert_eq!(
+            app.world_mut()
+                .query::<&StartTile>()
+                .iter(app.world())
+                .count(),
+            2
+        );
+        assert_eq!(app.world_mut().resource::<TilesAvailable>().0, 17);
         std::fs::remove_file(path).unwrap();
     }
 
@@ -637,10 +671,10 @@ mod tests {
         app.insert_resource(SelectedPos(Some(TilePos { x: 10, y: 10 })))
             .insert_resource(LevelSize(TilemapSize { x: 8, y: 3 }))
             .add_systems(Update, select_tile);
-        app.world.spawn((Button, Interaction::Pressed));
+        app.world_mut().spawn(Hovered(true));
 
         app.update();
 
-        assert_eq!(app.world.resource::<SelectedPos>().0, None);
+        assert_eq!(app.world_mut().resource::<SelectedPos>().0, None);
     }
 }

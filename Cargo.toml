@@ -2,6 +2,7 @@
 name = "charon"
 version = "0.6.0"
 edition = "2021"
+rust-version = "1.97.1"
 description = "a game for the bevy jam 4"
 exclude = ["build", "assets", ".data"]
 
@@ -11,30 +12,43 @@ opt-level = 3 # Improves performance when developing, but slows down first compi
 [profile.dev]
 opt-level = 1
 
+# Smallest download for the browser
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
 [features]
 dev = [
     "bevy/dynamic_linking",
 ]
 
 [dependencies]
-# The bevy engine <3
-# Default feautres are disabled because we are using audio from a different source (kira)
-bevy = { version = "0.12", default-features = false, features = [
-    "animation", "bevy_asset", "bevy_gilrs", "bevy_scene", "bevy_winit",
-    "bevy_core_pipeline", "bevy_pbr", "bevy_gltf", "bevy_render", "bevy_sprite",
-    "bevy_text", "bevy_ui", "multi-threaded", "png", "hdr", "x11", "bevy_gizmos",
-    "tonemapping_luts", "default_font", "webgl2",
-]} 
-bevy_asset_loader = { version = "0.18", features = [ "progress_tracking", "2d" ] } # Better asset loader
-bevy_embedded_assets = { version = "0.9" } # Embed assets in binary
-bevy_kira_audio = { version =  "0.18" } # Improved audio library
-iyes_progress = { version = "0.10", features = [ "assets" ] } # Track loading and game state
-bevy-inspector-egui = { version = "0.21" } # Inspector
-bevy-persistent = { version = "0.4", features = [ "toml" ] } # Persistent values (for saving)
-bevy_mod_debugdump = { version = "0.9" } # Debug graphs
-bevy_ecs_tilemap = { git = "https://github.com/divark/bevy_ecs_tilemap.git", branch = "0.12-fixes", features = [ "atlas" ] } # Tilemap (main repo is not updated for 0.12)
+# The features are listed one by one to keep the web download small. In particular,
+# "default_app" (also part of "ui_api") registers every type for reflection.
+bevy = { version = "0.20", default-features = false, features = [
+    "std", "async_executor", "bevy_asset", "bevy_log", "bevy_state", "serialize",
+    "2d_bevy_render", "bevy_ui", "bevy_ui_render", "bevy_ui_widgets", "bevy_input_focus", "ui_picking",
+    "bevy_winit", "bevy_gilrs", "keyboard", "mouse", "touch",
+    "multi_threaded", "x11", "webgl2", "default_font",
+] }
+bevy_asset_loader = { version = "0.28", features = [ "progress_tracking", "2d" ] } # Better asset loader
+bevy_embedded_assets = { version = "0.17" } # Embed assets in binary
+bevy_kira_audio = { version =  "0.27" } # Improved audio library
+iyes_progress = { version = "0.18", features = [ "assets" ] } # Track loading and game state
+bevy-persistent = { version = "0.12", features = [ "toml" ] } # Persistent values (for saving)
+bevy_ecs_tilemap = { version = "0.20", features = [ "atlas" ] } # Tilemap
 rand = { version = "0.8" }
 serde = { version = "1.0", features = ["derive"] }
 
+# Debug tools, left out of the web version
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+bevy = { version = "0.20", default-features = false, features = ["reflect_auto_register"] } # The inspector needs this
+bevy-inspector-egui = { version = "0.38" } # Inspector
+bevy_mod_debugdump = { version = "0.17" } # Debug graphs
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", features = ["Location", "Window"] } # Read the ?debug flag
+getrandom = { version = "0.2", features = ["js"] } # Lets rand get its seed from the browser

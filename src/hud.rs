@@ -1,6 +1,6 @@
 #![allow(clippy::type_complexity)]
 
-use bevy::prelude::*;
+use bevy::{prelude::*, ui_widgets::Activate};
 use bevy_persistent::Persistent;
 
 use crate::{
@@ -25,13 +25,13 @@ impl Plugin for HudPlugin {
             .add_systems(
                 Update,
                 (
-                    update_hud.run_if(resource_exists::<TilesAvailable>()),
-                    handle_buttons,
+                    update_hud.run_if(resource_exists::<TilesAvailable>),
                     show_muted,
                 )
                     .run_if(in_state(GameState::Play)),
             )
-            .add_systems(OnExit(GameState::Play), exit_hud);
+            .add_systems(OnExit(GameState::Play), exit_hud)
+            .add_observer(press_button);
     }
 }
 
@@ -78,8 +78,8 @@ fn init_hud(
     mut node: Query<Entity, With<UiNode>>,
 ) {
     // HUD layout
-    if let Ok(node) = node.get_single_mut() {
-        if let Some(mut node) = cmd.get_entity(node) {
+    if let Ok(node) = node.single_mut() {
+        if let Ok(mut node) = cmd.get_entity(node) {
             node.with_children(|parent| {
                 let right = Bind::Mouse(MouseButton::Right);
                 let erase = if keys.erase.contains(&right) && !keys.interact.contains(&right) && !keys.pause.contains(&right) {
@@ -89,26 +89,23 @@ fn init_hud(
                 };
                 let undo = if cfg!(target_os = "macos") { "Cmd+Z" } else { "Ctrl+Z" };
                 let mut hint = style.text.clone();
-                hint.font_size *= 0.8;
+                hint.size *= 0.8;
                 parent.spawn((
-                    TextBundle::from_section(
-                        format!("Drag to draw or branch     ·     Drag back to trim     ·     {erase}     ·     {undo} to undo"),
-                        hint,
-                    ).with_text_alignment(TextAlignment::Center)
-                     .with_style(Style {
-                         position_type: PositionType::Absolute,
-                         bottom: Val::Px(14.),
-                         max_width: Val::Percent(96.),
-                         ..default()
-                     }),
+                    Text(format!("Drag to draw or branch     ·     Drag back to trim     ·     {erase}     ·     {undo} to undo")),
+                    hint.bundle(),
+                    TextLayout::justify(Justify::Center),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        bottom: Val::Px(14.),
+                        max_width: Val::Percent(96.),
+                        ..default()
+                    },
                     ControlHint,
                     HudRoot,
-                    UI_LAYER,
                 ));
                 parent
                     .spawn((
-                        NodeBundle {
-                            style: Style {
+                        Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Px(5.0),
                                 top: Val::Px(5.0),
@@ -118,25 +115,14 @@ fn init_hud(
                                 column_gap: Val::Px(4.),
                                 ..default()
                             },
-                            ..default()
-                        },
                         HudRoot,
-                        UI_LAYER,
                     ))
                     .with_children(|tiles| {
                         tiles.spawn((
-                            ImageBundle {
-                                image: UiImage {
-                                    texture: game_assets.river_icon.clone(),
+                            Node {
+                                    width: Val::Px(style.text.size + 4.),
                                     ..default()
-                                },
-                                style: Style {
-                                    width: Val::Px(style.text.font_size + 4.),
-                                    ..default()
-                                },
-                                ..default()
-                            },
-                            UI_LAYER,
+                                }, ImageNode::new(game_assets.river_icon.clone()),
                         ));
 
                         UIText::new(&style, "0", Some(TilesText)).add(tiles);
@@ -144,8 +130,7 @@ fn init_hud(
 
                 parent
                     .spawn((
-                        NodeBundle {
-                            style: Style {
+                        Node {
                                 position_type: PositionType::Absolute,
                                 right: Val::Px(5.0),
                                 top: Val::Px(5.0),
@@ -155,42 +140,27 @@ fn init_hud(
                                 column_gap: Val::Px(12.),
                                 ..default()
                             },
-                            ..default()
-                        },
                         HudRoot,
-                        UI_LAYER,
                     ))
                     .with_children(|top_right| {
                         top_right
                             .spawn((
-                                NodeBundle {
-                                    style: Style {
+                                Node {
                                         flex_direction: FlexDirection::Row,
                                         align_items: AlignItems::Center,
                                         justify_content: JustifyContent::Center,
                                         column_gap: Val::Px(4.),
                                         ..default()
                                     },
-                                    ..default()
-                                },
-                                UI_LAYER,
                             ))
                             .with_children(|score| {
                                 UIText::new(&style, "0", Some(ScoreText)).add(score);
 
                                 score.spawn((
-                                    ImageBundle {
-                                        image: UiImage {
-                                            texture: game_assets.coin_icon.clone(),
+                                    Node {
+                                            width: Val::Px(style.text.size + 4.),
                                             ..default()
-                                        },
-                                        style: Style {
-                                            width: Val::Px(style.text.font_size + 4.),
-                                            ..default()
-                                        },
-                                        ..default()
-                                    },
-                                    UI_LAYER,
+                                        }, ImageNode::new(game_assets.coin_icon.clone()),
                                 ));
                             });
 
@@ -217,7 +187,10 @@ fn update_hud(
     opts: Res<Persistent<GameOptions>>,
     mut hints: Query<&mut Visibility, With<ControlHint>>,
     mut score_text: Query<&mut Text, (With<ScoreText>, Without<TilesText>)>,
-    mut tiles_text: Query<&mut Text, (With<TilesText>, Without<ScoreText>)>,
+    mut tiles_text: Query<
+        (&mut Text, &mut TextColor, &mut TextFont),
+        (With<TilesText>, Without<ScoreText>),
+    >,
 ) {
     for mut visible in &mut hints {
         *visible = if opts.show_hints && score.score < 25 {
@@ -227,43 +200,37 @@ fn update_hud(
         };
     }
     for mut text in score_text.iter_mut() {
-        text.sections[0].value = format!("{}", score.score);
+        text.0 = format!("{}", score.score);
     }
-    for mut text in tiles_text.iter_mut() {
-        text.sections[0].value = format!("{}", tiles.0);
-        text.sections[0].style.color = if tiles.0 == 0 {
-            Color::rgb(0.9, 0.4, 0.6)
+    for (mut text, mut color, mut font) in tiles_text.iter_mut() {
+        text.0 = format!("{}", tiles.0);
+        let (new_color, size) = if tiles.0 == 0 {
+            (Color::srgb(0.9, 0.4, 0.6), style.text.size * 1.2)
         } else {
-            style.text.color
+            (style.text.color, style.text.size)
         };
-        text.sections[0].style.font_size = if tiles.0 == 0 {
-            style.text.font_size * 1.2
-        } else {
-            style.text.font_size
-        };
+        color.0 = new_color;
+        font.font_size = FontSize::Px(size);
     }
 }
 
-fn handle_buttons(
+fn press_button(
+    press: On<Activate>,
+    buttons: Query<&HudButton>,
     mut opts: ResMut<Persistent<GameOptions>>,
     mut game_state: ResMut<NextState<GameState>>,
     mut menu_state: ResMut<NextState<MenuState>>,
-    buttons: Query<(&Interaction, &HudButton), Changed<Interaction>>,
 ) {
-    for (inter, button) in &buttons {
-        if *inter != Interaction::Pressed {
-            continue;
+    match buttons.get(press.entity) {
+        Ok(HudButton::Mute) => {
+            opts.update(|opts| opts.muted = !opts.muted)
+                .unwrap_or_else(|e| error!("Failed to save options: {}", e));
         }
-        match button {
-            HudButton::Mute => {
-                opts.update(|opts| opts.muted = !opts.muted)
-                    .unwrap_or_else(|e| error!("Failed to save options: {}", e));
-            }
-            HudButton::Pause => {
-                menu_state.set(MenuState::Main);
-                game_state.set(GameState::Menu);
-            }
+        Ok(HudButton::Pause) => {
+            menu_state.set(MenuState::Main);
+            game_state.set(GameState::Menu);
         }
+        Err(_) => {}
     }
 }
 
@@ -271,21 +238,21 @@ fn handle_buttons(
 fn show_muted(
     opts: Res<Persistent<GameOptions>>,
     assets: Res<GameAssets>,
-    mut buttons: Query<(&HudButton, &mut UiImage)>,
+    mut buttons: Query<(&HudButton, &mut ImageNode)>,
 ) {
     if !opts.is_changed() {
         return;
     }
     for (button, mut image) in &mut buttons {
         if *button == HudButton::Mute {
-            image.texture = mute_icon(&assets, opts.muted);
+            image.image = mute_icon(&assets, opts.muted);
         }
     }
 }
 
 fn exit_hud(mut cmd: Commands, hud: Query<Entity, With<HudRoot>>) {
     for entity in hud.iter() {
-        cmd.entity(entity).despawn_recursive();
+        cmd.entity(entity).despawn();
     }
 }
 
@@ -295,7 +262,7 @@ mod tests {
     use bevy_persistent::{Persistent, StorageFormat};
 
     #[test]
-    fn mute_button_toggles_once_per_press_and_swaps_the_icon() {
+    fn mute_button_toggles_the_option_and_swaps_the_icon() {
         let mut app = App::new();
         let path = std::env::temp_dir().join(format!("charon_mute_{}.toml", rand::random::<u64>()));
         let options = Persistent::<GameOptions>::builder()
@@ -305,7 +272,7 @@ mod tests {
             .default(GameOptions::default())
             .build()
             .unwrap();
-        let icon = |id| Handle::weak_from_u128(id);
+        let icon = |id| Handle::<Image>::Uuid(bevy::asset::uuid::Uuid::from_u128(id), default());
         app.insert_resource(options)
             .insert_resource(GameAssets {
                 start_screen: default(),
@@ -316,27 +283,25 @@ mod tests {
                 pause_icon: icon(3),
                 music: default(),
             })
-            .add_state::<GameState>()
-            .add_state::<MenuState>()
-            .add_systems(Update, (handle_buttons, show_muted).chain());
+            .add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<GameState>()
+            .init_state::<MenuState>()
+            .add_systems(Update, show_muted)
+            .add_observer(press_button);
         let button = app
-            .world
-            .spawn((ButtonBundle::default(), HudButton::Mute))
+            .world_mut()
+            .spawn((ImageNode::default(), HudButton::Mute))
             .id();
 
-        for (inter, muted) in [
-            (Interaction::None, false),
-            (Interaction::Pressed, true),
-            (Interaction::Hovered, true),
-            (Interaction::Pressed, false),
-        ] {
-            *app.world.get_mut::<Interaction>(button).unwrap() = inter;
+        for muted in [true, false, true] {
+            app.world_mut().trigger(Activate { entity: button });
             app.update();
-            // Holding the button must not toggle again
-            app.update();
-            assert_eq!(app.world.resource::<Persistent<GameOptions>>().muted, muted);
-            let image = app.world.get::<UiImage>(button).unwrap();
-            assert_eq!(image.texture, icon(if muted { 2 } else { 1 }));
+            assert_eq!(
+                app.world().resource::<Persistent<GameOptions>>().muted,
+                muted
+            );
+            let image = app.world().get::<ImageNode>(button).unwrap();
+            assert_eq!(image.image, icon(if muted { 2 } else { 1 }));
         }
         std::fs::remove_file(path).unwrap();
     }
