@@ -215,3 +215,77 @@ fn time_until_loss_tracks_sub_tick_elapsed_time() {
     start.lose_counter = LOSE_SECONDS;
     assert_eq!(start.time_until_loss(), 0.);
 }
+
+// Play a straight river for a minute with a fixed frame time.
+fn souls_saved_in_a_minute(frame: f32, flow_score: u32) -> u32 {
+    let (mut app, tiles) = river(8, &[7]);
+    let path =
+        |name| std::env::temp_dir().join(format!("charon-{name}-{}.toml", rand::random::<u64>()));
+    let (score_path, opts_path) = (path("score"), path("options"));
+    let mut score = Persistent::<GameScore>::builder()
+        .name("score")
+        .format(bevy_persistent::StorageFormat::Toml)
+        .path(&score_path)
+        .default(GameScore::default())
+        .build()
+        .unwrap();
+    score.score = flow_score;
+    let opts = Persistent::<GameOptions>::builder()
+        .name("options")
+        .format(bevy_persistent::StorageFormat::Toml)
+        .path(&opts_path)
+        .default(GameOptions::default())
+        .build()
+        .unwrap();
+    // Keep the board but not the partial schedule that `river` sets up.
+    let mut app = {
+        let mut sim = App::new();
+        sim.world = std::mem::take(&mut app.world);
+        sim
+    };
+    app.add_state::<GameState>()
+        .insert_resource(score)
+        .insert_resource(opts)
+        .insert_resource(SpiritAssets {
+            stix: default(),
+            _phlege: default(),
+        })
+        .insert_resource(StartAssets {
+            bevy_icon: default(),
+            font: default(),
+        })
+        .init_resource::<Time>()
+        .add_plugins(SpiritPlugin);
+    let mut start = StartTile::default();
+    start.spawn_timer.set_duration(MIN_SPAWN_TIME);
+    app.world
+        .entity_mut(tiles[0])
+        .insert((start, TileColor::default()));
+    app.world
+        .resource_mut::<NextState<GameState>>()
+        .set(GameState::Play);
+
+    for _ in 0..(60. / frame) as u32 {
+        app.world
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(frame));
+        app.update();
+    }
+    std::fs::remove_file(score_path).unwrap();
+    std::fs::remove_file(opts_path).unwrap();
+    app.world.resource::<Persistent<GameScore>>().score - flow_score
+}
+
+#[test]
+fn fast_forward_saves_as_many_souls_as_normal_speed() {
+    for flow_score in [0, 4000] {
+        let normal = souls_saved_in_a_minute(1. / 60., flow_score);
+        assert!(normal > 80, "only {normal} souls at normal speed");
+        let fast = souls_saved_in_a_minute(crate::speed::MAX_STEP, flow_score);
+        println!("flow {flow_score}: normal {normal}, fast {fast}");
+        assert!(
+            normal.abs_diff(fast) * 20 <= normal,
+            "normal {normal}, fast {fast}"
+        );
+    }
+}

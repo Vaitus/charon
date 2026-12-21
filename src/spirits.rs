@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
 use std::{cmp::Reverse, collections::BinaryHeap, time::Duration};
@@ -8,7 +9,7 @@ use bevy_persistent::Persistent;
 use rand::Rng;
 
 use crate::{
-    config::GameScore,
+    config::{GameOptions, GameScore},
     game::flow_scale,
     load::{SpiritAssets, StartAssets},
     tilemap::{
@@ -26,6 +27,7 @@ const MIN_SPAWN_TIME: Duration = Duration::from_millis(500);
 const SPAWN_STEP: Duration = Duration::from_millis(5);
 const BASE_END_TIME: f32 = 0.25;
 const LOSE_SECONDS: f32 = 20.;
+const WARNING_COLOR: Color = Color::rgb(1.0, 0.2, 0.5);
 
 // ······
 // Plugin
@@ -114,7 +116,7 @@ impl StartTile {
     }
 
     // Actual seconds remaining until loss if this entrance stays continuously blocked.
-    fn time_until_loss(&self) -> f32 {
+    pub(crate) fn time_until_loss(&self) -> f32 {
         let remaining = (LOSE_SECONDS - self.lose_counter).max(0.);
         if remaining <= 0. {
             return 0.;
@@ -186,6 +188,7 @@ fn check_lose_count(
     mut state: ResMut<NextState<GameState>>,
     assets: Res<StartAssets>,
     end_timer: Res<EndTimer>,
+    opts: Res<Persistent<GameOptions>>,
     mut start: Query<(&TilePos, &mut TileColor, &mut StartTile)>,
     mut text: Query<&mut Text, With<LoseText>>,
     tilemap: Query<(&TilemapLayer, &TilemapGridSize, &TilemapType, &Transform)>,
@@ -227,9 +230,11 @@ fn check_lose_count(
             let remainder = start.time_until_loss();
 
             if remainder <= 5. {
-                if end_timer.0.finished() {
+                if opts.reduce_flashing {
+                    *color = TileColor(WARNING_COLOR);
+                } else if end_timer.0.finished() {
                     *color = TileColor(if color.0 == Color::default() {
-                        Color::rgb(1.0, 0.2, 0.5)
+                        WARNING_COLOR
                     } else {
                         Color::default()
                     });

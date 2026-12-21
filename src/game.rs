@@ -8,6 +8,7 @@ use rand::Rng;
 use crate::{
     config::GameScore,
     load::StartAssets,
+    speed::RunAltered,
     tilemap::{
         play_to_real_size, tile_to_pos, EndTile, ForegroundTile, LevelSize, PathTile, RiverEditor,
         StartTile, TilemapLayer, TilesAvailable, MAP_SIZE,
@@ -57,6 +58,10 @@ pub fn flow_scale(score: u32) -> f32 {
     1.0 + FLOW_MAX_BONUS * progress
 }
 
+/// Raise this whenever scoring, spawning or board rules change. It is stored with every
+/// run, so an online leaderboard can avoid ranking scores from different balances together.
+pub const RULES_VERSION: u32 = 1;
+
 pub struct CharonPlugin;
 
 impl Plugin for CharonPlugin {
@@ -81,7 +86,7 @@ impl Plugin for CharonPlugin {
 // ·········
 
 #[derive(Resource, Default)]
-struct SpawnedCount {
+pub(crate) struct SpawnedCount {
     start: usize,
     end: usize,
 }
@@ -122,9 +127,10 @@ fn pause_game(mut cam: Query<&mut Camera, With<GameCam>>) {
     }
 }
 
-fn reset_score(
+pub(crate) fn reset_score(
     mut score: ResMut<Persistent<GameScore>>,
     mut count: ResMut<SpawnedCount>,
+    altered: Option<Res<RunAltered>>,
     mut cam: Query<&mut GameCam>,
     mut cmd: Commands,
     hints: Query<Entity, With<TutorialText>>,
@@ -132,10 +138,13 @@ fn reset_score(
     for hint in &hints {
         cmd.entity(hint).despawn_recursive();
     }
+    let altered = altered.is_some_and(|altered| altered.0);
     score
         .update(|score| {
             score.last_score = score.score;
-            score.best_score = score.score.max(score.best_score);
+            if !altered {
+                score.best_score = score.score.max(score.best_score);
+            }
             score.score = 0;
         })
         .expect("Failed to update score");

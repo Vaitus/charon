@@ -3,12 +3,15 @@ use std::path::Path;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::input::Bind;
+use crate::{
+    input::Bind,
+    leaderboard::{Leaderboard, RunRecord},
+};
 
 pub use bevy_persistent::prelude::*;
 
-pub const FONT_MULTIPLIERS: [f32; 3] = [2.0, 1.0, 0.8];
-pub const FONT_SIZES: [f32; 5] = [16.0, 20.0, 24.0, 28.0, 32.0];
+const FONT_MULTIPLIERS: [f32; 3] = [2.0, 1.0, 0.8];
+const FONT_SIZES: [(&str, f32); 3] = [("Small", 20.0), ("Medium", 24.0), ("Large", 28.0)];
 
 // ······
 // Plugin
@@ -26,24 +29,46 @@ impl Plugin for ConfigPlugin {
 // Resources
 // ·········
 
-#[derive(Serialize, Deserialize, Reflect)]
+#[derive(Serialize, Deserialize, Reflect, Clone, Copy, PartialEq)]
 pub struct FontSize {
     pub title: f32,
     pub text: f32,
     pub button_text: f32,
 }
 
-impl Default for FontSize {
-    fn default() -> Self {
+impl FontSize {
+    fn from_text(size: f32) -> Self {
         Self {
-            title: FONT_SIZES[2] * FONT_MULTIPLIERS[0],
-            text: FONT_SIZES[2] * FONT_MULTIPLIERS[1],
-            button_text: FONT_SIZES[2] * FONT_MULTIPLIERS[2],
+            title: size * FONT_MULTIPLIERS[0],
+            text: size * FONT_MULTIPLIERS[1],
+            button_text: size * FONT_MULTIPLIERS[2],
         }
+    }
+
+    /// Index of the closest preset, since older versions allowed any combination.
+    fn preset(&self) -> usize {
+        let distance = |i: &usize| (FONT_SIZES[*i].1 - self.text).abs();
+        (0..FONT_SIZES.len())
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .unwrap_or(0)
+    }
+
+    pub fn label(&self) -> &'static str {
+        FONT_SIZES[self.preset()].0
+    }
+
+    pub fn next(&self) -> Self {
+        Self::from_text(FONT_SIZES[(self.preset() + 1) % FONT_SIZES.len()].1)
     }
 }
 
-#[derive(Serialize, Deserialize, Reflect)]
+impl Default for FontSize {
+    fn default() -> Self {
+        Self::from_text(FONT_SIZES[1].1)
+    }
+}
+
+#[derive(Serialize, Deserialize, Reflect, Clone, Copy, PartialEq)]
 pub struct ColorPalette {
     pub light: Color,
     pub mid: Color,
@@ -60,12 +85,36 @@ impl Default for ColorPalette {
     }
 }
 
-#[derive(Resource, Serialize, Deserialize, Reflect, Default)]
+// Missing fields fall back to the defaults, so options saved by an older version still load.
+#[derive(Resource, Serialize, Deserialize, Reflect)]
+#[serde(default)]
 pub struct GameOptions {
+    pub player_name: String,
+    pub muted: bool,
+    /// Slider positions from 0 to 1.
+    pub music_volume: f32,
+    pub effects_volume: f32,
+    pub show_hints: bool,
+    pub pause_unfocused: bool,
+    pub reduce_flashing: bool,
     pub font_size: FontSize,
     pub color: ColorPalette,
-    #[serde(default)]
-    pub muted: bool,
+}
+
+impl Default for GameOptions {
+    fn default() -> Self {
+        Self {
+            player_name: String::new(),
+            muted: false,
+            music_volume: 0.5,
+            effects_volume: 0.5,
+            show_hints: true,
+            pause_unfocused: true,
+            reduce_flashing: false,
+            font_size: default(),
+            color: default(),
+        }
+    }
 }
 
 // Keybinds
@@ -76,6 +125,8 @@ pub struct Keybinds {
     #[serde(default = "default_erase")]
     pub erase: Vec<Bind>,
     pub pause: Vec<Bind>,
+    #[serde(default = "default_mute")]
+    pub mute: Vec<Bind>,
 }
 
 impl Keybinds {
@@ -91,6 +142,10 @@ fn default_erase() -> Vec<Bind> {
     vec![Bind::Mouse(MouseButton::Right)]
 }
 
+fn default_mute() -> Vec<Bind> {
+    vec![Bind::Key(KeyCode::M)]
+}
+
 impl Default for Keybinds {
     fn default() -> Self {
         Self {
@@ -104,6 +159,7 @@ impl Default for Keybinds {
                 Bind::Key(KeyCode::Escape),
                 Bind::Gamepad(GamepadButtonType::Start),
             ],
+            mute: default_mute(),
         }
     }
 }
@@ -125,7 +181,8 @@ fn init_persistence(mut cmd: Commands) {
     #[cfg(not(target_arch = "wasm32"))]
     let config_dir = Path::new(".data");
     #[cfg(target_arch = "wasm32")]
-    let config_dir = Path::new("session");
+    // "local" selects localStorage. "session" would forget everything when the tab closes.
+    let config_dir = Path::new("local/entities-repose");
 
     cmd.insert_resource(
         Persistent::<GameOptions>::builder()
@@ -151,15 +208,83 @@ fn init_persistence(mut cmd: Commands) {
             .expect("Failed to initialize keybinds"),
     );
 
-    cmd.insert_resource(
-        Persistent::<GameScore>::builder()
-            .name("score")
-            .format(StorageFormat::Toml)
-            .path(config_dir.join("score.toml"))
-            .default(GameScore::default())
-            .revertible(true)
-            .revert_to_default_on_deserialization_errors(true)
-            .build()
-            .expect("Failed to initialize game score"),
-    );
+    let score = Persistent::<GameScore>::builder()
+        .name("score")
+        .format(StorageFormat::Toml)
+        .path(config_dir.join("score.toml"))
+        .default(GameScore::default())
+        .revertible(true)
+        .revert_to_default_on_deserialization_errors(true)
+        .build()
+        .expect("Failed to initialize game score");
+
+    let mut board = Persistent::<Leaderboard>::builder()
+        .name("leaderboard")
+        .format(StorageFormat::Toml)
+        .path(config_dir.join("leaderboard.toml"))
+        .default(Leaderboard::default())
+        .revertible(true)
+        .revert_to_default_on_deserialization_errors(true)
+        .build()
+        .expect("Failed to initialize leaderboard");
+
+    // Carry over a best score from before runs were recorded.
+    if board.runs.is_empty() && score.best_score > 0 {
+        let best = score.best_score;
+        board
+            .update(|board| {
+                board.insert(RunRecord::legacy(best));
+            })
+            .unwrap_or_else(|e| error!("Failed to save leaderboard: {}", e));
+    }
+
+    cmd.insert_resource(score);
+    cmd.insert_resource(board);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip<R: Resource + Serialize + serde::de::DeserializeOwned>(value: R) -> R {
+        let text = StorageFormat::Toml.serialize("test", &value).unwrap();
+        StorageFormat::Toml.deserialize("test", &text).unwrap()
+    }
+
+    #[test]
+    fn options_and_keybinds_from_older_versions_keep_their_values() {
+        let old = "[font_size]\ntitle = 56.0\ntext = 28.0\nbutton_text = 22.0\n";
+        let opts: GameOptions = StorageFormat::Toml
+            .deserialize("options", old.as_bytes())
+            .unwrap();
+        assert_eq!(opts.font_size.text, 28.);
+        assert_eq!(opts.music_volume, 0.5);
+        assert!(opts.show_hints && !opts.muted);
+
+        let old = "[[interact]]\nKey = \"Q\"\n\n[[pause]]\nKey = \"P\"\n";
+        let keys: Keybinds = StorageFormat::Toml
+            .deserialize("keybinds", old.as_bytes())
+            .unwrap();
+        assert_eq!(keys.interact, vec![Bind::Key(KeyCode::Q)]);
+        assert_eq!(keys.mute, vec![Bind::Key(KeyCode::M)]);
+    }
+
+    #[test]
+    fn options_and_leaderboard_survive_saving() {
+        let opts = round_trip(GameOptions {
+            player_name: "Styx \"99\"".into(),
+            muted: true,
+            music_volume: 0.35,
+            ..default()
+        });
+        assert_eq!(opts.player_name, "Styx \"99\"");
+        assert!(opts.muted);
+        assert_eq!(opts.music_volume, 0.35);
+
+        let mut board = Leaderboard::default();
+        board.insert(RunRecord::new("Eri".into(), 120, 300.));
+        board.insert(RunRecord::legacy(2231));
+        let runs = board.runs.clone();
+        assert_eq!(round_trip(board).runs, runs);
+    }
 }

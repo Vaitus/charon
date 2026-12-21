@@ -5,8 +5,11 @@ mod end;
 mod game;
 mod hud;
 mod input;
+mod leaderboard;
 mod load;
 mod menu;
+mod settings;
+mod speed;
 mod spirits;
 mod tilemap;
 mod ui;
@@ -34,6 +37,9 @@ impl Plugin for GamePlugin {
             load::LoadPlugin,
             ui::UIPlugin,
             menu::MenuPlugin,
+            settings::SettingsPlugin,
+            speed::SpeedPlugin,
+            leaderboard::LeaderboardPlugin,
             hud::HudPlugin,
             end::EndScreenPlugin,
             config::ConfigPlugin,

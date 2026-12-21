@@ -7,6 +7,7 @@ use crate::{
     config::{GameOptions, GameScore, Keybinds},
     input::Bind,
     load::GameAssets,
+    menu::MenuState,
     tilemap::TilesAvailable,
     ui::*,
     GameState,
@@ -25,7 +26,8 @@ impl Plugin for HudPlugin {
                 Update,
                 (
                     update_hud.run_if(resource_exists::<TilesAvailable>()),
-                    handle_mute_button,
+                    handle_buttons,
+                    show_muted,
                 )
                     .run_if(in_state(GameState::Play)),
             )
@@ -49,18 +51,21 @@ struct TilesText;
 #[derive(Component)]
 struct ControlHint;
 
-#[derive(Component)]
-struct MuteButton;
+#[derive(Component, Clone, Copy, PartialEq)]
+enum HudButton {
+    Mute,
+    Pause,
+}
 
 // ·······
 // Systems
 // ·······
 
-fn mute_button_label(muted: bool) -> &'static str {
+fn mute_icon(assets: &GameAssets, muted: bool) -> Handle<Image> {
     if muted {
-        "Unmute"
+        assets.sound_off_icon.clone()
     } else {
-        "Mute"
+        assets.sound_on_icon.clone()
     }
 }
 
@@ -189,12 +194,16 @@ fn init_hud(
                                 ));
                             });
 
-                        UIButton::new(&style, mute_button_label(opts.muted), Some(MuteButton))
-                            .with_width(Val::Auto)
-                            .with_min_width(Val::Px(96.))
-                            .with_height(Val::Auto)
-                            .with_padding(UiRect::axes(Val::Px(12.), Val::Px(6.)))
-                            .add(top_right);
+                        spawn_icon_button(
+                            top_right,
+                            mute_icon(&game_assets, opts.muted),
+                            HudButton::Mute,
+                        );
+                        spawn_icon_button(
+                            top_right,
+                            game_assets.pause_icon.clone(),
+                            HudButton::Pause,
+                        );
                     });
             });
         }
@@ -205,12 +214,13 @@ fn update_hud(
     score: Res<Persistent<GameScore>>,
     tiles: Res<TilesAvailable>,
     style: Res<UIStyle>,
+    opts: Res<Persistent<GameOptions>>,
     mut hints: Query<&mut Visibility, With<ControlHint>>,
     mut score_text: Query<&mut Text, (With<ScoreText>, Without<TilesText>)>,
     mut tiles_text: Query<&mut Text, (With<TilesText>, Without<ScoreText>)>,
 ) {
     for mut visible in &mut hints {
-        *visible = if score.score < 25 {
+        *visible = if opts.show_hints && score.score < 25 {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -234,43 +244,41 @@ fn update_hud(
     }
 }
 
-fn handle_mute_button(
+fn handle_buttons(
     mut opts: ResMut<Persistent<GameOptions>>,
-    mut text: Query<&mut Text>,
-    mut buttons: Query<
-        (&Interaction, &Children, &mut BackgroundColor),
-        (With<MuteButton>, Changed<Interaction>),
-    >,
+    mut game_state: ResMut<NextState<GameState>>,
+    mut menu_state: ResMut<NextState<MenuState>>,
+    buttons: Query<(&Interaction, &HudButton), Changed<Interaction>>,
 ) {
-    for (inter, children, mut bg) in &mut buttons {
-        let Some(mut text) = children
-            .iter()
-            .next()
-            .and_then(|child| text.get_mut(*child).ok())
-        else {
+    for (inter, button) in &buttons {
+        if *inter != Interaction::Pressed {
             continue;
-        };
-
-        match inter {
-            Interaction::Pressed => {
-                bg.0 = opts.color.dark;
-                text.sections[0].style.color = opts.color.light;
-
-                opts.update(|opts| {
-                    opts.muted = !opts.muted;
-                })
-                .unwrap_or_else(|e| error!("Failed to update mute option: {}", e));
-
-                text.sections[0].value = mute_button_label(opts.muted).to_string();
+        }
+        match button {
+            HudButton::Mute => {
+                opts.update(|opts| opts.muted = !opts.muted)
+                    .unwrap_or_else(|e| error!("Failed to save options: {}", e));
             }
-            Interaction::Hovered => {
-                bg.0 = opts.color.mid;
-                text.sections[0].style.color = opts.color.dark;
+            HudButton::Pause => {
+                menu_state.set(MenuState::Main);
+                game_state.set(GameState::Menu);
             }
-            Interaction::None => {
-                bg.0 = opts.color.light;
-                text.sections[0].style.color = opts.color.dark;
-            }
+        }
+    }
+}
+
+// The mute key changes the option too, so follow the option and not the button.
+fn show_muted(
+    opts: Res<Persistent<GameOptions>>,
+    assets: Res<GameAssets>,
+    mut buttons: Query<(&HudButton, &mut UiImage)>,
+) {
+    if !opts.is_changed() {
+        return;
+    }
+    for (button, mut image) in &mut buttons {
+        if *button == HudButton::Mute {
+            image.texture = mute_icon(&assets, opts.muted);
         }
     }
 }
@@ -287,64 +295,49 @@ mod tests {
     use bevy_persistent::{Persistent, StorageFormat};
 
     #[test]
-    fn mute_button_label_reflects_state() {
-        assert_eq!(mute_button_label(false), "Mute");
-        assert_eq!(mute_button_label(true), "Unmute");
-    }
-
-    #[test]
-    fn clicking_mute_button_toggles_muted_option_and_label() {
+    fn mute_button_toggles_once_per_press_and_swaps_the_icon() {
         let mut app = App::new();
-        let path = std::env::temp_dir().join(format!(
-            "charon_mute_test_{}.toml",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_file(&path);
-
-        app.insert_resource(
-            Persistent::<GameOptions>::builder()
-                .name("options")
-                .format(StorageFormat::Toml)
-                .path(&path)
-                .default(GameOptions::default())
-                .build()
-                .expect("failed to build test GameOptions"),
-        );
-        app.add_systems(Update, handle_mute_button);
-
-        let text_entity = app
+        let path = std::env::temp_dir().join(format!("charon_mute_{}.toml", rand::random::<u64>()));
+        let options = Persistent::<GameOptions>::builder()
+            .name("options")
+            .format(StorageFormat::Toml)
+            .path(&path)
+            .default(GameOptions::default())
+            .build()
+            .unwrap();
+        let icon = |id| Handle::weak_from_u128(id);
+        app.insert_resource(options)
+            .insert_resource(GameAssets {
+                start_screen: default(),
+                coin_icon: default(),
+                river_icon: default(),
+                sound_on_icon: icon(1),
+                sound_off_icon: icon(2),
+                pause_icon: icon(3),
+                music: default(),
+            })
+            .add_state::<GameState>()
+            .add_state::<MenuState>()
+            .add_systems(Update, (handle_buttons, show_muted).chain());
+        let button = app
             .world
-            .spawn(TextBundle::from_section("Mute", TextStyle::default()))
-            .id();
-        let button_entity = app
-            .world
-            .spawn((ButtonBundle::default(), MuteButton))
-            .push_children(&[text_entity])
+            .spawn((ButtonBundle::default(), HudButton::Mute))
             .id();
 
-        app.update();
-        assert!(!app.world.resource::<Persistent<GameOptions>>().muted);
-
-        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Pressed;
-        app.update();
-        assert!(app.world.resource::<Persistent<GameOptions>>().muted);
-        assert_eq!(
-            app.world.get::<Text>(text_entity).unwrap().sections[0].value,
-            "Unmute"
-        );
-
-        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Hovered;
-        app.update();
-        assert!(app.world.resource::<Persistent<GameOptions>>().muted);
-
-        *app.world.get_mut::<Interaction>(button_entity).unwrap() = Interaction::Pressed;
-        app.update();
-        assert!(!app.world.resource::<Persistent<GameOptions>>().muted);
-        assert_eq!(
-            app.world.get::<Text>(text_entity).unwrap().sections[0].value,
-            "Mute"
-        );
-
-        let _ = std::fs::remove_file(&path);
+        for (inter, muted) in [
+            (Interaction::None, false),
+            (Interaction::Pressed, true),
+            (Interaction::Hovered, true),
+            (Interaction::Pressed, false),
+        ] {
+            *app.world.get_mut::<Interaction>(button).unwrap() = inter;
+            app.update();
+            // Holding the button must not toggle again
+            app.update();
+            assert_eq!(app.world.resource::<Persistent<GameOptions>>().muted, muted);
+            let image = app.world.get::<UiImage>(button).unwrap();
+            assert_eq!(image.texture, icon(if muted { 2 } else { 1 }));
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

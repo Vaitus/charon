@@ -66,6 +66,15 @@ pub struct GameAssets {
     #[asset(path = "sprites/river.png")]
     pub river_icon: Handle<Image>,
 
+    #[asset(path = "icons/sound_on.png")]
+    pub sound_on_icon: Handle<Image>,
+
+    #[asset(path = "icons/sound_off.png")]
+    pub sound_off_icon: Handle<Image>,
+
+    #[asset(path = "icons/pause.png")]
+    pub pause_icon: Handle<Image>,
+
     #[asset(path = "music/background_music.ogg")]
     pub music: Handle<AudioSource>,
 }
@@ -78,7 +87,7 @@ pub struct SpiritAssets {
 
     #[asset(texture_atlas(tile_size_x = 128., tile_size_y = 128., columns = 4, rows = 1))]
     #[asset(path = "sprites/spirits_phlege.png")]
-    _phlege: Handle<TextureAtlas>,
+    pub _phlege: Handle<TextureAtlas>,
 }
 
 #[derive(AssetCollection, Resource)]

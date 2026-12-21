@@ -20,7 +20,10 @@ This checkout builds on [eri's Bevy Jam #4 game](https://eerii.itch.io/charon). 
 - A well turns pink when its queue is full. Ghosts can use a longer open route and will reconsider their path as you edit the river. Entrances cannot carry traffic from another entrance.
 - After 1,000 souls, wells spawn every 600 souls and entrances every 300 souls after 1,500. River speed and well drain ramp smoothly up to 1.35×, and board expansions grant bonus tiles so you can build bypasses as the pace climbs.
 - Entrances speed up down to 0.5 seconds per ghost. Continuous blockage loses after 20 seconds regardless of spawn speed, and the warning counts down the actual seconds left.
-- Press **Esc** to pause. Choose **Resume** to keep your board and score. Controls can be remapped in Settings.
+- Press **Esc** or the pause button to pause, and **Esc** again to resume with the same board and score. **End run** stops early and keeps your score. The game also pauses when its window loses focus.
+- Press **M** or the speaker button to mute.
+- Settings cover music and effects volume, your name, pausing on focus loss, control hints, text size, less flashing, and controls.
+- The leaderboard keeps the ten best runs on your device, with name, score and time. There is no online leaderboard yet. The notes in [src/leaderboard.rs](src/leaderboard.rs) describe where to add one. Raise `RULES_VERSION` in [src/game.rs](src/game.rs) when a change affects scores.
 
 ### Run locally
 
@@ -31,7 +34,9 @@ cargo run --release --locked
 cargo test --locked
 ```
 
-The game stores settings and high scores in `.data` under the working directory. The original nightly linker settings are optional via `cargo +nightly run-fast` and require the platform tools listed in [.cargo/fast-build.toml](.cargo/fast-build.toml).
+To test the late game, press **.** to speed up (2x, 4x, 8x) and **,** to slow down again. This works in debug builds (`cargo run`), and in the web build with `?debug` added to the URL. Runs that were sped up don't count for the leaderboard or best score.
+
+The game stores settings and high scores in `.data` under the working directory, or in localStorage in the browser. The original nightly linker settings are optional via `cargo +nightly run-fast` and require the platform tools listed in [.cargo/fast-build.toml](.cargo/fast-build.toml).
 
 ---
 
@@ -99,7 +104,7 @@ source code at: <https://github.com/eerii/charon>
     - [x] fullscreen
     - [x] let the player know no tiles left
     - [x] initial text when less than 30 entities 
-    - [ ] sounds (ui, entities)
+    - [x] sounds (ui, entities)
 
 - [ ] playtesting and bugfixing (lun)
     - [x] review settings menu

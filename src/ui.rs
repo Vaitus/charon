@@ -1,11 +1,19 @@
 use bevy::{prelude::*, render::view::RenderLayers, sprite::MaterialMesh2dBundle};
 use bevy_persistent::Persistent;
 
-use crate::{config::GameOptions, load::StartAssets, GameState, INITIAL_RESOLUTION};
+use crate::{
+    config::{ColorPalette, FontSize, GameOptions},
+    load::StartAssets,
+    GameState, INITIAL_RESOLUTION,
+};
 
 pub const UI_LAYER: RenderLayers = RenderLayers::layer(1);
-const MENU_WIDTH: Val = Val::Px(300.);
+const MENU_WIDTH: Val = Val::Px(220.);
+/// For things that are off or in the background.
+pub const VIOLET: Color = Color::rgb(0.56, 0.51, 0.71);
+const OPTION_WIDTH: Val = Val::Px(480.);
 const MENU_ITEM_HEIGHT: Val = Val::Px(40.);
+const ICON_SIZE: Val = Val::Px(40.);
 const MENU_ITEM_GAP: Val = Val::Px(10.);
 
 // ······
@@ -21,7 +29,8 @@ impl Plugin for UIPlugin {
             .add_systems(
                 PostUpdate,
                 change_style.run_if(resource_changed::<Persistent<GameOptions>>()),
-            );
+            )
+            .add_systems(Update, animate_buttons);
     }
 }
 
@@ -36,7 +45,7 @@ pub struct UIStyle {
     button_text: TextStyle,
 
     button: Style,
-    button_bg: BackgroundColor,
+    button_colors: ButtonColors,
 }
 
 // ··········
@@ -51,6 +60,37 @@ pub struct UiNode;
 
 #[derive(Component)]
 pub struct UiNone;
+
+/// Background, or image tint, that a button eases towards.
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+pub struct ButtonColors {
+    idle: Color,
+    hover: Color,
+    press: Color,
+}
+
+impl ButtonColors {
+    /// The regular colors, or a subdued version for tabs and toggles that are off.
+    pub fn new(palette: &ColorPalette, on: bool) -> Self {
+        if on {
+            Self {
+                idle: palette.light,
+                hover: mix(palette.light, palette.mid, 0.6),
+                press: palette.mid,
+            }
+        } else {
+            Self {
+                idle: VIOLET,
+                hover: mix(VIOLET, palette.light, 0.35),
+                press: palette.mid,
+            }
+        }
+    }
+}
+
+/// Grows a little under the cursor and shrinks while pressed.
+#[derive(Component)]
+struct ScaleOnHover;
 
 // ·······
 // Systems
@@ -113,7 +153,15 @@ fn change_style(
     mut style: ResMut<UIStyle>,
     opts: Res<Persistent<GameOptions>>,
     assets: Res<StartAssets>,
+    mut last: Local<Option<(FontSize, ColorPalette)>>,
 ) {
+    // The menu is rebuilt when the style changes, so ignore unrelated options.
+    let current = Some((opts.font_size, opts.color));
+    if *last == current {
+        return;
+    }
+    *last = current;
+
     style.title = TextStyle {
         font: assets.font.clone(),
         font_size: opts.font_size.title,
@@ -140,12 +188,41 @@ fn change_style(
         ..default()
     };
 
-    style.button_bg = opts.color.light.into();
+    style.button_colors = ButtonColors::new(&opts.color, true);
+}
+
+fn animate_buttons(
+    time: Res<Time<Real>>,
+    mut buttons: Query<(
+        &Interaction,
+        &ButtonColors,
+        &mut BackgroundColor,
+        Option<(&ScaleOnHover, &mut Transform)>,
+    )>,
+) {
+    let alpha = 1. - (-18. * time.delta_seconds()).exp();
+    for (inter, colors, mut bg, scale) in &mut buttons {
+        let (color, size) = match inter {
+            Interaction::Pressed => (colors.press, 0.92),
+            Interaction::Hovered => (colors.hover, 1.1),
+            Interaction::None => (colors.idle, 1.),
+        };
+        if bg.0 != color {
+            bg.0 = mix(bg.0, color, alpha);
+        }
+        if let Some((_, mut trans)) = scale {
+            trans.scale = trans.scale.lerp(Vec3::splat(size), alpha);
+        }
+    }
 }
 
 // ·····
 // Extra
 // ·····
+
+pub fn mix(from: Color, to: Color, t: f32) -> Color {
+    Vec4::from(from).lerp(Vec4::from(to), t).into()
+}
 
 // Text
 
@@ -197,6 +274,7 @@ impl<'a> UIText<'a, UiNone> {
 
 pub struct UIButton<T: Component> {
     button: ButtonBundle,
+    colors: ButtonColors,
     text: TextBundle,
     action: Option<T>,
 }
@@ -206,9 +284,10 @@ impl<T: Component> UIButton<T> {
         Self {
             button: ButtonBundle {
                 style: style.button.clone(),
-                background_color: style.button_bg,
+                background_color: style.button_colors.idle.into(),
                 ..default()
             },
+            colors: style.button_colors,
             text: TextBundle::from_section(text, style.button_text.clone()),
             action,
         }
@@ -219,18 +298,9 @@ impl<T: Component> UIButton<T> {
         self
     }
 
-    pub fn with_min_width(mut self, min_width: Val) -> Self {
-        self.button.style.min_width = min_width;
-        self
-    }
-
-    pub fn with_height(mut self, height: Val) -> Self {
-        self.button.style.height = height;
-        self
-    }
-
-    pub fn with_padding(mut self, padding: UiRect) -> Self {
-        self.button.style.padding = padding;
+    pub fn with_colors(mut self, colors: ButtonColors) -> Self {
+        self.button.background_color = colors.idle.into();
+        self.colors = colors;
         self
     }
 
@@ -241,14 +311,40 @@ impl<T: Component> UIButton<T> {
 
     pub fn add(self, parent: &mut ChildBuilder) {
         if let Some(action) = self.action {
-            parent.spawn((self.button, action, UI_LAYER))
+            parent.spawn((self.button, self.colors, action, UI_LAYER))
         } else {
-            parent.spawn((self.button, UI_LAYER))
+            parent.spawn((self.button, self.colors, UI_LAYER))
         }
         .with_children(|button| {
             button.spawn((self.text, UI_LAYER));
         });
     }
+}
+
+// Icon button (the image has its own colors, so only dim it slightly at rest)
+
+pub fn spawn_icon_button(parent: &mut ChildBuilder, icon: Handle<Image>, action: impl Component) {
+    let colors = ButtonColors {
+        idle: Color::rgb(0.85, 0.85, 0.85),
+        hover: Color::WHITE,
+        press: Color::WHITE,
+    };
+    parent.spawn((
+        ButtonBundle {
+            style: Style {
+                width: ICON_SIZE,
+                height: ICON_SIZE,
+                ..default()
+            },
+            background_color: colors.idle.into(),
+            image: icon.into(),
+            ..default()
+        },
+        colors,
+        ScaleOnHover,
+        action,
+        UI_LAYER,
+    ));
 }
 
 // Option row (label text + widget)
@@ -263,7 +359,7 @@ impl<'a> UIOption<'a> {
         Self {
             row: NodeBundle {
                 style: Style {
-                    width: MENU_WIDTH,
+                    width: OPTION_WIDTH,
                     column_gap: MENU_ITEM_GAP,
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,

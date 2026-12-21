@@ -47,8 +47,8 @@ impl ToString for Bind {
     fn to_string(&self) -> String {
         match self {
             Bind::Key(key) => format!("{:?}", key),
-            Bind::Mouse(button) => format!("m{:?}", button),
-            Bind::Gamepad(button) => format!("g{:?}", button).replace("DPad", ""),
+            Bind::Mouse(button) => format!("{:?} click", button),
+            Bind::Gamepad(button) => format!("Pad {:?}", button).replace("DPad", ""),
         }
     }
 }
