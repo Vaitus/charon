@@ -50,5 +50,5 @@ bevy-inspector-egui = { version = "0.38" } # Inspector
 bevy_mod_debugdump = { version = "0.17" } # Debug graphs
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "0.3", features = ["Location", "Window"] } # Read the ?debug flag
+web-sys = { version = "0.3", features = ["Document", "Element", "Location", "Window"] } # Read the ?debug flag, tell the page which screen is open
 getrandom = { version = "0.2", features = ["js"] } # Lets rand get its seed from the browser

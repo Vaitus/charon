@@ -38,6 +38,10 @@ impl Plugin for MenuPlugin {
             )
             .add_systems(OnExit(GameState::Menu), exit_menu)
             .add_observer(press_button);
+
+        #[cfg(target_arch = "wasm32")]
+        app.add_systems(OnEnter(GameState::Menu), || tell_page("menu"))
+            .add_systems(OnExit(GameState::Menu), || tell_page("game"));
     }
 }
 
@@ -85,6 +89,17 @@ pub enum MenuButton {
 // ·······
 // Systems
 // ·······
+
+// Lets the page around the game show the credit only in the menu
+#[cfg(target_arch = "wasm32")]
+fn tell_page(screen: &str) {
+    if let Some(root) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute("data-screen", screen);
+    }
+}
 
 fn press_button(
     press: On<Activate>,
