@@ -200,7 +200,7 @@ fn check_lose_count(
     end_timer: Res<EndTimer>,
     opts: Res<Persistent<GameOptions>>,
     mut start: Query<(&TilePos, &mut TileColor, &mut StartTile)>,
-    mut text: Query<(&mut Text2d, &mut LoseText)>,
+    mut text: Query<(&mut Text2d, &mut LoseText, Ref<ViewVisibility>)>,
     tilemap: Query<(&TilemapLayer, &TilemapGridSize, &TilemapType, &Transform)>,
 ) {
     for (pos, mut color, mut start) in start.iter_mut() {
@@ -240,7 +240,7 @@ fn check_lose_count(
             continue;
         };
 
-        if let Ok((mut text, mut countdown)) = text.get_mut(lose_text.unwrap()) {
+        if let Ok((mut text, mut countdown, view)) = text.get_mut(lose_text.unwrap()) {
             let remainder = start.time_until_loss();
 
             if remainder <= URGENT_SECONDS {
@@ -261,7 +261,9 @@ fn check_lose_count(
                 (start.lose_counter > 0. && remainder <= COUNTDOWN_SECONDS).then_some(remainder);
             if let Some(remainder) = countdown.0 {
                 let label = (remainder.ceil() as u32).max(1).to_string();
-                if text.0 != label {
+                // Bevy skips the layout of a changed text while no text is on screen, so ask
+                // for it again when this one comes into view
+                if text.0 != label || view.is_changed() {
                     text.0 = label;
                 }
             }
